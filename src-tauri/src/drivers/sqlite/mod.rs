@@ -7,6 +7,8 @@ mod explain;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod json_cell_tests;
 
 use crate::drivers::common::parse_unsafe_bigint_string;
 use crate::models::{

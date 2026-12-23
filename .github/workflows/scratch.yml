@@ -1,0 +1,50 @@
+name: scratch
+on:
+  push:
+    branches: [ci/hunt]
+permissions: {contents: read}
+concurrency: {group: scratch-hunt, cancel-in-progress: true}
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8
+        env: {MYSQL_ROOT_PASSWORD: root, MYSQL_DATABASE: t}
+        ports: ['3306:3306']
+        options: --health-cmd "mysqladmin ping -uroot -proot -h127.0.0.1" --health-interval 5s --health-retries 30
+      mariadb:
+        image: mariadb:11
+        env: {MARIADB_ROOT_PASSWORD: root, MARIADB_DATABASE: t}
+        ports: ['3307:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: pnpm install --frozen-lockfile
+      - run: mkdir -p /tmp/dbml && cd /tmp/dbml && npm init -y >/dev/null && npm i @dbml/core && npm ls @dbml/core
+      - run: bash .github/plans.sh mysql8 3306 && bash .github/plans.sh mariadb11 3307
+      - name: web-ui
+        if: always()
+        run: NO_COLOR=1 pnpm run test --run packages/web-ui/tests/utils/hunt
+      - name: explain
+        if: always()
+        working-directory: packages/explain
+        run: NO_COLOR=1 pnpm exec vitest run tests/parsers/huntServerPlans.test.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: plans, path: /tmp/plans}
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: {CARGO_PROFILE_DEV_DEBUG: "0"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true, shared-key: hunt}
+      - working-directory: src-tauri
+        run: cargo test --locked --lib -- hunt_
