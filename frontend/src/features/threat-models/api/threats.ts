@@ -534,6 +534,8 @@ export function useCreateThreats() {
 
   return useMutation({
     mutationFn: createThreatsInOrder,
+    // Offline, fail at once: the default waits for a connection, and the dialog with it.
+    networkMode: 'always',
     onSuccess: () => invalidateThreatReaders(queryClient),
   })
 }

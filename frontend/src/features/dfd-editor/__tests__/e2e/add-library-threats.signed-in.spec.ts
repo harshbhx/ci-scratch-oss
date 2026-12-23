@@ -124,6 +124,20 @@ test('a threat that fails stays selected and a retry adds only that one', async 
   }
 })
 
+test('offline, the add fails at once and the dialog can be closed', async ({ page, context }) => {
+  const dialog = await openAddThreat(page)
+  await dialog.getByLabel('Show all').click()
+  await dialog.getByRole('checkbox', { name: 'S3 Data Deletion' }).click()
+  await dialog.getByRole('checkbox', { name: 'WAF Rule Bypass' }).click()
+
+  await context.setOffline(true)
+  await dialog.getByRole('button', { name: 'Add 2 threats' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('2 threats could not be added')
+  await expect(dialog.getByRole('button', { name: 'Add 2 threats' })).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+})
+
 test('a ticked threat drops out when the target changes to one that already has it', async ({ page }) => {
   const dialog = await openAddThreat(page)
   const targetPicker = dialog.getByRole('combobox').filter({ hasText: /selected|Add a target/ })

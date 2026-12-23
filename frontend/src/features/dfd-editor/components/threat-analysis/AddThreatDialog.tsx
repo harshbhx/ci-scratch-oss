@@ -294,7 +294,7 @@ export function AddThreatDialog({
   const failedCount = activeTab === 'library' ? (createThreats.data?.length ?? 0) : 0
 
   const levelSelect = (id: string, value: RatingLevel, onChange: (level: RatingLevel) => void) => (
-    <Select value={value} onValueChange={(next) => onChange(next as RatingLevel)} disabled={isSubmitting}>
+    <Select value={value} onValueChange={(next) => onChange(next as RatingLevel)} disabled={createThreats.isPending}>
       <SelectTrigger id={id}>
         <SelectValue />
       </SelectTrigger>
@@ -338,8 +338,8 @@ export function AddThreatDialog({
   )
 
   return (
-    // Closing waits for the save, or its end would reset a dialog opened meanwhile.
-    <Dialog open={open} onOpenChange={(next) => !isSubmitting && onOpenChange(next)}>
+    // Closing waits for the whole batch, or its end would reset a dialog opened meanwhile.
+    <Dialog open={open} onOpenChange={(next) => !createThreats.isPending && onOpenChange(next)}>
       <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Add threat</DialogTitle>
@@ -567,7 +567,7 @@ export function AddThreatDialog({
           </p>
         )}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={createThreats.isPending}>
             Cancel
           </Button>
           {activeTab === 'library' ? (

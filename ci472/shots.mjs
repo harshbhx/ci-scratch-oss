@@ -1,5 +1,6 @@
 import { chromium } from '@playwright/test'
 import fs from 'node:fs'
+import { execSync } from 'node:child_process'
 const side = process.argv[2]
 const branch = side === 'branch'
 fs.mkdirSync('shots', { recursive: true })
@@ -77,6 +78,25 @@ if (!branch) {
   await second.page.waitForTimeout(1000)
   await shot(second.page, '7-some-failed')
   await second.context.close()
+
+  // The manual failure step of the walkthrough: stop the backend, add, start it, retry
+  const down = await open()
+  await add(down.page)
+  const dd = dialogOf(down.page)
+  for (const name of ['CloudFront Missing WAF Integration', 'CloudFront Access Logging Disabled', 'RDS Insufficient Audit Logging']) await dd.getByRole('checkbox', { name }).click()
+  execSync('docker compose stop backend', { cwd: '/tmp/app', stdio: 'ignore' })
+  await dd.getByRole('button', { name: 'Add 3 threats' }).click()
+  await dd.getByRole('alert').waitFor({ timeout: 60000 })
+  console.log('backend stopped:', await dd.getByRole('alert').textContent())
+  execSync('docker compose start backend', { cwd: '/tmp/app', stdio: 'ignore' })
+  const from = Date.now()
+  while (!(await fetch('http://localhost:8000/api/health/').then((r) => r.ok, () => false))) await new Promise((r) => setTimeout(r, 1000))
+  console.log('backend back after ms', Date.now() - from)
+  await dd.getByRole('button', { name: 'Add 3 threats' }).click()
+  await dd.waitFor({ state: 'hidden', timeout: 30000 })
+  await down.page.waitForTimeout(1500)
+  console.log('rows after retry:', await down.page.locator('[data-threat-number]', { hasText: /CloudFront Missing WAF|CloudFront Access Logging|RDS Insufficient/ }).count())
+  await down.context.close()
 
   // Ranked list, with both AI answers stubbed
   const ranked = await open()
