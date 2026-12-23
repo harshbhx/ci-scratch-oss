@@ -342,7 +342,9 @@ async fn my_failed_import_then_edit_is_committed() {
     let result = import(&m.rt, "dst", &path).await;
     println!("import result: {result:?}");
     assert!(result.is_err());
-    let params = my_params(&dst);
+    // The app keys pools by saved connection id: use the pool the import used.
+    let mut params = my_params(&dst);
+    params.connection_id = Some("dst".into());
     let pool = get_mysql_pool(&params).await.unwrap();
     for id in 0..30 {
         let mut c = pool.acquire().await.unwrap();
@@ -382,6 +384,44 @@ fn check_blob_csv(out: &[u8], original: usize) {
     let data = cell.rsplit(':').next().unwrap();
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).expect("base64");
     assert_eq!(bytes.len(), original, "left = bytes in the exported file, right = bytes in the database");
+}
+
+/// A restore that fails over an existing table: are the old rows still there?
+#[tokio::test]
+async fn my_failed_restore_keeps_the_old_rows() {
+    let mut m = my("lost").await;
+    let (src, dst) = (m.src.clone(), m.dst.clone());
+    m.run("CREATE TABLE t (id INT PRIMARY KEY, v TEXT); INSERT INTO t VALUES (1, 'a = 1;\\nb = 2')").await;
+    m.admin
+        .execute(sqlx::raw_sql(&format!("CREATE TABLE {dst}.t (id INT PRIMARY KEY, v TEXT); INSERT INTO {dst}.t VALUES (7,'old 1'), (8,'old 2'), (9,'old 3')")))
+        .await
+        .unwrap();
+    let path = m.dir.path().join("dump.sql");
+    dump(&m.rt, "src", &path, None).await;
+    let result = import(&m.rt, "dst", &path).await;
+    println!("import of {src} dump result: {result:?}");
+    let rows = m.read(&dst, "SELECT CAST(COUNT(*) AS CHAR) FROM {db}.t").await;
+    assert_eq!(rows, vec!["3".to_string()], "left = rows left in the target after the failed restore, right = rows before");
+}
+
+/// The value the grid (execute_query) and CSV export show for a wide DECIMAL.
+#[tokio::test]
+async fn my_grid_and_csv_show_wide_decimal() {
+    let mut m = my("wide").await;
+    m.run("CREATE TABLE t (id INT PRIMARY KEY, a DECIMAL(40,0), b DECIMAL(38,20), c DECIMAL(10,2)); INSERT INTO t VALUES (1, 1234567890123456789012345678901234567890, 123456789012345678.12345678901234567890, 12.30)").await;
+    let driver = tabularis_lib::drivers::registry::get_driver("mysql").await.unwrap();
+    let result = driver
+        .execute_query(&m.params, "SELECT a, b, c FROM t", None, 1, None)
+        .await
+        .expect("query");
+    println!("GRID row: {:?}", result.rows[0]);
+    let mut out = Vec::new();
+    run_export("mysql", &m.params, "SELECT a, b, c FROM t", &mut out, ExportFormat::Csv, b',', None, |_| {})
+        .await
+        .expect("export");
+    let csv = String::from_utf8(out).unwrap();
+    let original = m.read(&m.src.clone(), "SELECT CONCAT_WS(',', a, b, c) FROM {db}.t").await;
+    assert_eq!(csv.lines().nth(1).unwrap(), original[0], "left = CSV export, right = database");
 }
 
 // ---------------------------------------------------------------- SQLite
@@ -510,6 +550,32 @@ async fn lite_restore_parent_only_keeps_child_rows() {
     let before = lite_read(&l.src, count).await;
     import(&l.rt, "src", &path).await.expect("import");
     assert_eq!(lite_read(&l.src, count).await, before, "left = after restoring `users`, right = before");
+}
+
+/// Restore a whole dump over the database it came from (the backup case).
+#[tokio::test]
+async fn lite_full_restore_over_itself_with_cascade() {
+    let l = lite("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INT REFERENCES users(id) ON DELETE CASCADE); INSERT INTO users VALUES (1,'a'); INSERT INTO posts VALUES (10,1), (11,1)").await;
+    let path = l.dir.path().join("full.sql");
+    dump(&l.rt, "src", &path, None).await;
+    let count = "SELECT (SELECT count(*) FROM users) || ' users, ' || (SELECT count(*) FROM posts) || ' posts'";
+    let before = lite_read(&l.src, count).await;
+    let result = import(&l.rt, "src", &path).await;
+    println!("import result: {result:?}");
+    assert_eq!(lite_read(&l.src, count).await, before, "left = after full restore, right = before");
+    result.expect("import");
+}
+
+/// Same, but the parent table sorts first.
+#[tokio::test]
+async fn lite_full_restore_over_itself_parent_first() {
+    let l = lite("CREATE TABLE a_users (id INTEGER PRIMARY KEY); CREATE TABLE b_posts (id INTEGER PRIMARY KEY, user_id INT REFERENCES a_users(id) ON DELETE CASCADE); INSERT INTO a_users VALUES (1); INSERT INTO b_posts VALUES (10,1), (11,1)").await;
+    let path = l.dir.path().join("full.sql");
+    dump(&l.rt, "src", &path, None).await;
+    let count = "SELECT count(*) || ' posts' FROM b_posts";
+    let before = lite_read(&l.src, count).await;
+    import(&l.rt, "src", &path).await.expect("import");
+    assert_eq!(lite_read(&l.src, count).await, before, "left = after full restore, right = before");
 }
 
 #[tokio::test]
