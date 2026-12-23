@@ -1,0 +1,34 @@
+name: datefix
+on:
+  push:
+    branches: [ci/datefix]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Date input tests
+        run: NO_COLOR=1 pnpm run test --run packages/web-ui/tests/components/ui/DateInput.test.tsx packages/web-ui/tests/utils/dateInput.test.ts
+      - name: Formatting of the changed files
+        if: always()
+        run: |
+          pnpm exec prettier --write $(git ls-files '*ateInput*')
+          git diff --exit-code
+      - name: Typecheck
+        if: always()
+        run: pnpm run typecheck
+      - name: Lint
+        if: always()
+        run: pnpm run lint
+      - name: All frontend tests
+        if: always()
+        run: NO_COLOR=1 pnpm run test --run
