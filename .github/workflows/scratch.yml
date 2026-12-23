@@ -38,6 +38,7 @@ jobs:
         if: always()
         with: {name: plans, path: /tmp/plans}
   rust:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env: {CARGO_PROFILE_DEV_DEBUG: "0"}

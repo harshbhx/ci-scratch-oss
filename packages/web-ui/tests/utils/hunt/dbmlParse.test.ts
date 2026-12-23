@@ -39,3 +39,13 @@ describe('generateDbml output in the DBML parser', () => {
         expect(readBack(column).replace(/\s*,\s*/g, ',')).toBe(expected);
     });
 });
+
+describe('the DBML parser itself', () => {
+    it.each(['int unsigned', 'double precision', 'timestamp with time zone'])(
+        'control: accepts "%s" once it is quoted',
+        (type) => {
+            const db = new Parser().parse(`Table t {\n  c "${type}"\n}\n`, 'dbmlv2');
+            expect(db.schemas[0].tables[0].fields[0].type.type_name).toBe(type);
+        },
+    );
+});
