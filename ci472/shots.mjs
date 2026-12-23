@@ -78,6 +78,22 @@ if (!branch) {
   await shot(second.page, '7-some-failed')
   await second.context.close()
 
+  // Ranked list, with both AI answers stubbed
+  const ranked = await open()
+  const lib = await ranked.page.evaluate(async () => (await (await fetch('/api/threat-library/', { headers: { Authorization: `Bearer ${localStorage.getItem('precogly_access_token')}` } })).json()))
+  const pick = (name, suggestedSeverity, rationale) => ({ threatLibrary: lib.find((t) => t.name === name).id, threatName: name, threatDescription: '', defaultLevel: 'medium', suggestedSeverity, rationale, taxonomy: [], source: { qualifiedSlug: '', packName: 'Demo AWS' } })
+  await ranked.page.route('**/api/threats/ai_availability/**', (r) => r.fulfill({ json: { available: true, reason: null } }))
+  await ranked.page.route('**/api/threats/suggest/', (r) => r.fulfill({ json: { targetType: 'component', targetId: 1, suggestions: [pick('RDS Unencrypted Data at Rest', 'high', 'Stubbed reason for the picture.'), pick('Replay Attack', 'low', 'Stubbed reason for the picture.')] } }))
+  await ranked.page.reload()
+  await ranked.page.locator('[data-tree-key^="component-"]', { hasText: 'KMS' }).first().click()
+  await ranked.page.getByRole('button', { name: 'Add', exact: true }).nth(1).click()
+  const dr = dialogOf(ranked.page)
+  await dr.getByRole('button', { name: 'Rank' }).click()
+  await dr.getByRole('checkbox', { name: /RDS Unencrypted/ }).click()
+  await dr.getByRole('checkbox', { name: /Replay/ }).click()
+  await shot(ranked.page, '10-ranked')
+  await ranked.context.close()
+
   // Many at once, dark, small window; then what is offered again (page size question)
   const third = await open({ colorScheme: 'dark', viewport: { width: 1280, height: 720 } })
   await add(third.page)

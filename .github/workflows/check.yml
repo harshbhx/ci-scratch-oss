@@ -25,8 +25,8 @@ jobs:
       - name: eslint
         if: always()
         run: |
-          cd frontend && npx eslint . > /tmp/lint-branch.txt; echo "branch exit $?"; tail -5 /tmp/lint-branch.txt
-          cp -r node_modules /tmp/base/frontend/ && cd /tmp/base/frontend && npx eslint . > /tmp/lint-base.txt; echo "base exit $?"; tail -5 /tmp/lint-base.txt
+          cd frontend && (npx eslint . > /tmp/lint-branch.txt && echo branch clean || echo branch has findings); tail -5 /tmp/lint-branch.txt
+          cp -r node_modules /tmp/base/frontend/ && cd /tmp/base/frontend && (npx eslint . > /tmp/lint-base.txt && echo base clean || echo base has findings); tail -5 /tmp/lint-base.txt
           cd $GITHUB_WORKSPACE/frontend && npx eslint --max-warnings 0 src/features/dfd-editor/components/threat-analysis/AddThreatDialog.tsx src/features/threat-models/api/threats.ts src/features/threat-models/__tests__/create-threats-in-order.test.ts src/features/dfd-editor/__tests__/e2e/add-library-threats.signed-in.spec.ts
       - name: build
         if: always()

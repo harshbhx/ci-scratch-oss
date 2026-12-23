@@ -3,8 +3,8 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 /**
  * Adding several library threats at once from the "Add threat" dialog: ticks
  * survive a search, each threat keeps its own severity, a threat already on
- * the component is not offered, and after a failed request a retry sends only
- * the threat that failed.
+ * the component is not offered or added again, and after a failed request a
+ * retry sends only the threat that failed.
  *
  * Runs against the seeded compose stack (e2e/global-setup.ts) on the KMS
  * component of "Sample AWS SaaS Tenant Isolation". The threats it adds are
@@ -17,7 +17,7 @@ const CREATE_THREAT_URL = /\/api\/threats\/$/
 
 interface CreatedThreat {
   id: number
-  threatName: string
+  threatNameDisplay: string
 }
 
 let created: CreatedThreat[]
@@ -84,8 +84,8 @@ test('ticked threats survive a search and are added together, each with its own 
   await expect(threatRow(page, 'S3 Bucket Public Exposure')).toHaveCount(1)
   await expect(threatRow(page, 'WAF Rule Bypass')).toHaveCount(1)
   expect(created).toMatchObject([
-    { threatName: 'S3 Bucket Public Exposure', rating: { level: 'medium' } },
-    { threatName: 'WAF Rule Bypass', rating: { level: 'critical' } },
+    { threatNameDisplay: 'S3 Bucket Public Exposure', rating: { level: 'medium' } },
+    { threatNameDisplay: 'WAF Rule Bypass', rating: { level: 'critical' } },
   ])
 
   // Both are on the component now, so neither is offered again.
@@ -122,6 +122,24 @@ test('a threat that fails stays selected and a retry adds only that one', async 
   for (const name of ['S3 Bucket Public Exposure', 'S3 Data Deletion', 'WAF Rule Bypass']) {
     await expect(threatRow(page, name)).toHaveCount(1)
   }
+})
+
+test('a ticked threat drops out when the target changes to one that already has it', async ({ page }) => {
+  const dialog = await openAddThreat(page)
+  const targetPicker = dialog.getByRole('combobox').filter({ hasText: /selected|Add a target/ })
+
+  // With no target the whole library is offered, KMS's own threats included.
+  await dialog.getByRole('button', { name: 'Remove KMS' }).click()
+  await dialog.getByRole('checkbox', { name: 'KMS Key Rotation Not Enabled' }).click()
+  await dialog.getByRole('checkbox', { name: 'WAF Rule Bypass' }).click()
+  await expect(dialog.getByRole('button', { name: 'Add 2 threats' })).toBeDisabled()
+
+  await targetPicker.click()
+  await page.getByRole('option', { name: /^KMS/ }).click()
+  await page.keyboard.press('Escape')
+  await expect(dialog.getByTestId('selected-threats').getByRole('listitem')).toHaveCount(1)
+  await expect(dialog.getByTestId('selected-threats')).toContainText('WAF Rule Bypass')
+  await expect(dialog.getByRole('button', { name: 'Add threat' })).toBeEnabled()
 })
 
 test('ranked threats start at their own suggested severity', async ({ page }) => {
