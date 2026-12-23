@@ -291,7 +291,9 @@ export function AddThreatDialog({
   }, [open])
 
   const isSubmitting = createThreat.isPending || createThreats.isPending
-  const failedCount = activeTab === 'library' ? (createThreats.data?.length ?? 0) : 0
+  // Failed ones still selected: removing one takes it out of the message too.
+  const failedIds = createThreats.data?.map((input) => input.threatLibrary) ?? []
+  const failedCount = activeTab === 'library' ? threatIdsToAdd.filter((id) => failedIds.includes(id)).length : 0
 
   const levelSelect = (id: string, value: RatingLevel, onChange: (level: RatingLevel) => void) => (
     <Select value={value} onValueChange={(next) => onChange(next as RatingLevel)} disabled={createThreats.isPending}>
@@ -318,6 +320,7 @@ export function AddThreatDialog({
         allowWholeSystem
         wholeSystem={wholeSystem}
         onWholeSystemChange={setWholeSystem}
+        disabled={createThreats.isPending}
         suggestedTargets={suggestedTargets}
         idPrefix="add-threat"
         emptyHint="Pick at least one target, or make it a whole-system threat."

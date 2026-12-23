@@ -116,6 +116,11 @@ test('a threat that fails stays selected and a retry adds only that one', async 
   await expect(dialog.getByRole('checkbox', { name: 'S3 Data Deletion' })).toBeChecked()
   await expect(dialog.getByTestId('selected-threats').getByRole('listitem')).toHaveCount(1)
 
+  // Removing the failed one takes the message away.
+  await dialog.getByRole('button', { name: 'Remove S3 Data Deletion' }).click()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await dialog.getByRole('checkbox', { name: 'S3 Data Deletion' }).click()
+
   await dialog.getByRole('button', { name: 'Add threat' }).click()
   await expect(dialog).toBeHidden()
   expect(createCount).toBe(4)
