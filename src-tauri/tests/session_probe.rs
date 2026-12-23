@@ -410,3 +410,138 @@ async fn lite_begin_in_editor_then_grid_insert_then_disconnect() {
     println!("  after disconnect, grid row present: {kept}");
     assert_eq!(kept, 1, "the row the grid reported saved is gone");
 }
+
+// ---------------------------------------------------------------- run 2
+
+/// Record which connection and database each grid insert used.
+async fn add_trigger(f: &mut My) {
+    for db in [f.a.clone(), f.b.clone()] {
+        let sql = format!(
+            "CREATE TRIGGER {db}.who BEFORE INSERT ON {db}.t FOR EACH ROW \
+             SET NEW.name = CONCAT('conn ', CONNECTION_ID())"
+        );
+        f.admin.execute(sqlx::raw_sql(&sql)).await.expect("trigger");
+    }
+}
+
+async fn processlist(f: &mut My, when: &str) {
+    let sql = format!(
+        "SELECT CONCAT(ID, ' on ', COALESCE(DB, '-')) FROM information_schema.PROCESSLIST \
+         WHERE DB IN ('{}', '{}') ORDER BY ID",
+        f.a, f.b
+    );
+    let rows = f.admin.fetch_all(sqlx::raw_sql(&sql)).await.expect("processlist");
+    let all: Vec<String> = rows.iter().map(|r| r.try_get_unchecked::<String, _>(0).unwrap()).collect();
+    println!("  app connections {when}: {all:?}");
+}
+
+async fn twenty_inserts(f: &mut My) -> (usize, usize) {
+    for n in 100..120 {
+        records::insert_record(
+            &f.rt, None, &f.id, "t".into(),
+            map(&[("id", json!(n)), ("name", json!("x"))]), None, None,
+        )
+        .await
+        .expect("insert");
+    }
+    let (a, b) = f.report().await;
+    let (a, b) = (a.len() - 1, b.len() - 1);
+    println!("  20 grid inserts: {a} in a, {b} in b");
+    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r2_my_control_twenty_inserts_without_use() {
+    let mut f = my("r2_ctl").await;
+    add_trigger(&mut f).await;
+    f.editor("console", "SELECT 1").await.unwrap();
+    f.where_am_i("console").await;
+    assert_eq!(twenty_inserts(&mut f).await, (20, 0));
+    processlist(&mut f, "after").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r2_my_use_once_then_twenty_inserts() {
+    let mut f = my("r2_use").await;
+    add_trigger(&mut f).await;
+    f.editor("console", "SELECT 1").await.unwrap();
+    f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    processlist(&mut f, "after USE").await;
+    assert_eq!(twenty_inserts(&mut f).await, (20, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r2_my_use_then_ping_then_twenty_inserts() {
+    let mut f = my("r2_ping").await;
+    add_trigger(&mut f).await;
+    f.editor("console", "SELECT 1").await.unwrap();
+    f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    mysql::MysqlDriver::new().ping(&f.params).await.expect("ping");
+    processlist(&mut f, "after one health ping").await;
+    assert_eq!(twenty_inserts(&mut f).await, (20, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r2_my_run_all_with_use_then_twenty_inserts() {
+    let mut f = my("r2_batch").await;
+    add_trigger(&mut f).await;
+    let queries = vec![format!("USE {}", f.b), "SELECT COUNT(*) FROM t".to_string()];
+    let tab = format!("{}-console", f.id);
+    tab_session::execute_batch_in_session(
+        &f.params, &queries, None, 1, None, Some(QuerySession::auto_commit(&tab)), None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(twenty_inserts(&mut f).await, (20, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r2_my_foreign_key_checks_off_then_six_deletes() {
+    let mut f = my("r2_fk").await;
+    f.editor("console", "SELECT 1").await.unwrap();
+    for n in 2..=6 {
+        let sql = format!(
+            "INSERT INTO {0}.t VALUES ({n}, 'p'); INSERT INTO {0}.child VALUES ({n}0, {n})",
+            f.a
+        );
+        f.admin.execute(sqlx::raw_sql(&sql)).await.unwrap();
+    }
+    f.editor("console", "SET FOREIGN_KEY_CHECKS = 0").await.unwrap();
+    let mut accepted = 0;
+    for id in 1..=6 {
+        if f.grid_delete("t", id).await.is_ok() {
+            accepted += 1;
+        }
+    }
+    println!("  grid deletes of referenced rows accepted: {accepted} of 6");
+    assert_eq!(accepted, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r2_lite_begin_then_six_grid_inserts() {
+    let f = lite("six").await;
+    f.editor("BEGIN").await.unwrap();
+    let mut ok = 0;
+    for id in 2..8 {
+        if f.grid_insert(id).await.is_ok() {
+            ok += 1;
+        }
+    }
+    let visible = f.committed().await - 1;
+    f.disconnect().await;
+    let kept = f.committed().await - 1;
+    println!("  grid said OK: {ok}; visible to others before disconnect: {visible}; kept after: {kept}");
+    assert_eq!(kept, ok);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r2_lite_begin_insert_commit_in_separate_runs() {
+    let f = lite("commit").await;
+    let begin = f.editor("BEGIN").await;
+    let insert = f.editor("INSERT INTO t VALUES (2, 'typed')").await;
+    let commit = f.editor("COMMIT").await;
+    println!("  visible to others after COMMIT: {}", f.committed().await - 1);
+    f.disconnect().await;
+    println!("  kept after disconnect: {}", f.committed().await - 1);
+    assert!(begin.is_ok() && insert.is_ok() && commit.is_ok());
+}
