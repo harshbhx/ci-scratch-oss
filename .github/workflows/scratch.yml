@@ -1,0 +1,82 @@
+name: datefix-app
+on:
+  push:
+    branches: [ci/datefix-app]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      NO_COLOR: '1'
+      TABULARIS_E2E_MANAGED_DATABASES: '1'
+      TABULARIS_E2E_SKIP_BUILD: '1'
+      OUT: ${{ github.workspace }}/app-out
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: tabularis-e2e
+          MYSQL_DATABASE: tabularis_e2e
+        ports: ['43306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -ptabularis-e2e"
+          --health-interval 2s --health-timeout 3s --health-retries 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev sqlite3 mysql-client ffmpeg
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Versions
+        run: |
+          mkdir -p "$OUT"
+          { . /etc/os-release; echo "$PRETTY_NAME"; mysql -h127.0.0.1 -P43306 -uroot -ptabularis-e2e -N -e 'select version()'; sqlite3 --version; pnpm exec playwright --version; grep '"version"' package.json; } | tee "$OUT/versions.txt"
+      - name: Build the web UI (branch)
+        run: pnpm --filter @tabularis/web-ui build
+      - name: Build the server
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+      - name: Drive the app (branch)
+        id: branch
+        if: always()
+        env:
+          VARIANT: branch
+        run: bash e2e/web/run.sh --project=chromium --retries=0 e2e/web/tests/dateEditor.spec.ts
+      - name: Build the web UI (main)
+        if: always()
+        run: |
+          git apply -R .github/app/fix.patch
+          test "$(git hash-object packages/web-ui/src/utils/dateInput.ts)" = 4288011881a5b35f6d18ec83b9f6ec1042a03672
+          test "$(git hash-object packages/web-ui/src/components/ui/DateInput.tsx)" = 9d56014b1fa2c7e18412053312d741e557dd760a
+          pnpm --filter @tabularis/web-ui build
+      - name: Drive the app (main)
+        if: always()
+        env:
+          VARIANT: main
+        run: bash e2e/web/run.sh --project=chromium --retries=0 e2e/web/tests/dateEditor.spec.ts
+      - name: Convert the recording
+        if: always()
+        run: |
+          cd "$OUT/branch"
+          ffmpeg -loglevel error -y -ss "$(cat video-offset)" -i edit.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart -an edit.mp4
+          ffprobe -v error -show_entries stream=codec_name,pix_fmt,width,height:format=duration,size edit.mp4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-test
+          path: |
+            app-out
+            e2e/web/.runtime/test-results
+          include-hidden-files: true
