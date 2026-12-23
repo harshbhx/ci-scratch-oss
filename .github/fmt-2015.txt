@@ -1,0 +1,1 @@
+src/mcp/mod.rs src/mcp/termination.rs src/application/query_jobs.rs src/ai_activity.rs src/ai_activity_tests.rs src/ai_notebook_export.rs src/ai_notebook_export_tests.rs src/ai_approval.rs src/drivers/cancellable.rs src/drivers/mysql/mod.rs src/drivers/sqlite/mod.rs src/plugins/call_timeout.rs tests/mysql_cancellable_query.rs tests/mcp_background_queries.rs

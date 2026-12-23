@@ -1,0 +1,121 @@
+name: tmp-2015
+on:
+  push:
+    branches: [ci/2015]
+concurrency: {group: tmp-2015-d, cancel-in-progress: true}
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  SYS_DEPS: libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true, shared-key: t2015}
+      - name: relevant tests
+        working-directory: src-tauri
+        run: |
+          cargo test --locked --lib -- mcp:: result_snapshots query_jobs cancel ai_activity ai_notebook ai_approval call_timeout
+      - name: every library test
+        if: success() || failure()
+        working-directory: src-tauri
+        run: cargo test --locked --lib
+      - name: the real binary over stdio
+        if: success() || failure()
+        working-directory: src-tauri
+        run: cargo test --locked --test mcp_background_queries --test mcp_tunnel_shutdown
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: {shard: [0, 1, 2, 3]}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, save-if: false, shared-key: t2015}
+      - run: python3 .github/mutate.py ${{ matrix.shard }}
+  without_fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, save-if: false, shared-key: t2015}
+      - name: the new tests fail on the code before the fixes
+        run: |
+          OLD=f325e8784e739369a7ed338f4339f81fb7cc07e3
+          git fetch -q --depth 1 https://github.com/harshbhx/tabularis.git $OLD
+          git checkout -q $OLD -- src-tauri/src/drivers/sqlite/cancel.rs src-tauri/src/application/query_jobs.rs src-tauri/src/ai_notebook_export.rs
+          cd src-tauri; bad=0
+          for t in a_result_does_not_wait_for_the_row_after_the_limit stopping_remembers_a_cancel a_cell_runs_on_the_database; do
+            timeout 900 cargo test --locked --lib -- $t > /tmp/o.txt 2>&1 || true
+            grep -aE '^error|panicked|FAILED|^neither|left:|right:|test result' -A1 /tmp/o.txt || true
+            grep -qE "^test .*$t.* FAILED" /tmp/o.txt || { echo "STILL PASSES $t"; bad=1; }
+          done; exit $bad
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: rm -f .github/workflows/tmp-2015.yml && pnpm install --frozen-lockfile
+      - name: the explain test fails without its fix
+        run: |
+          F=packages/web-ui/src/components/settings/ai-activity/AiActivityEventsTab.tsx
+          cp $F /tmp/tab.tsx; sed -i '/database={explainTarget/d' $F
+          if pnpm run test --run packages/web-ui/tests/components/settings/ai-activity/AiActivityEventsTab.test.tsx > /tmp/f.txt 2>&1; then echo STILL PASSES; exit 1; fi
+          grep -E 'FAIL|AssertionError|passed|failed' /tmp/f.txt; cp /tmp/tab.tsx $F
+      - run: pnpm run test --run packages/web-ui/tests/components/settings/ai-activity
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm run web:docs
+      - run: pnpm run test --run
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true, shared-key: c2015}
+      - name: tauri boundary
+        run: |
+          if grep -rnE '(^|[^_[:alnum:]])tauri(::|_plugin)' src-tauri/src --include='*.rs' --exclude-dir=desktop | grep -v 'tauri::mobile_entry_point\|async_runtime\|tauri::test::'; then exit 1; fi
+      - name: server-only build
+        working-directory: src-tauri
+        run: cargo check --locked --no-default-features --bin tabularis
+      - name: run_query is byte-identical to main
+        if: success() || failure()
+        run: |
+          (cd src-tauri && cargo build --locked --no-default-features --bin tabularis)
+          cp src-tauri/target/debug/tabularis /tmp/head && cp .github/compat.py /tmp/
+          git fetch -q --depth 1 https://github.com/TabularisDB/tabularis.git main && git checkout -q FETCH_HEAD -- src-tauri
+          (cd src-tauri && cargo build --no-default-features --bin tabularis)
+          python3 /tmp/compat.py src-tauri/target/debug/tabularis /tmp/head
+          git reset -q --hard HEAD
+      - name: clippy on touched files
+        if: success() || failure()
+        working-directory: src-tauri
+        run: |
+          cargo clippy --locked --lib --tests --message-format=short > /tmp/clippy.txt 2>&1 || { tail -40 /tmp/clippy.txt; exit 1; }
+          tail -3 /tmp/clippy.txt
+          grep -E 'src/(mcp|plugins/driver.rs|plugins/cancel|drivers/(mysql|sqlite)/(mod|cancel))' /tmp/clippy.txt || true
+          if grep -E 'cancellable|query_jobs|background_queries|result_pages|result_snapshots' /tmp/clippy.txt; then exit 1; fi
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for f in $(cat .github/fmt-2015.txt); do rustfmt --edition 2021 --check src-tauri/$f || exit 1; done

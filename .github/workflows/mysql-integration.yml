@@ -1,12 +1,16 @@
 name: Integration Tests (MySQL)
 
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
 concurrency:
-  group: mysql-integration-${{ github.ref }}
+  group: mysql-d-${{ github.ref }}
   cancel-in-progress: true
 
 on:
   push:
-    branches: [main]
+    branches: [ci/2015]
     paths:
       - 'src-tauri/**'
       - '.github/workflows/mysql-integration.yml'
@@ -19,7 +23,7 @@ on:
 
 jobs:
   test-mysql:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
 
     strategy:
       fail-fast: false
@@ -62,6 +66,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-mysql-
 
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc && df -h /
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -81,6 +86,22 @@ jobs:
           TABULARIS_TEST_MYSQL_PASSWORD: password
         run: cargo test --test mysql_foreign_keys --test mysql_routines --test mysql_columns --test mysql_indexes --test mysql_read_only --test mysql_cancellable_query --test mysql_float_precision --test mysql_bit_values --test mysql_table_transfer --test mysql_views --test mysql_sessions --test mysql_import_row_modes --test mysql_manual_commit -- --include-ignored
 
+      - name: Without KILL QUERY the cancel test must fail
+        working-directory: src-tauri
+        env:
+          TABULARIS_TEST_MYSQL: "1"
+          TABULARIS_TEST_MYSQL_HOST: 127.0.0.1
+          TABULARIS_TEST_MYSQL_PORT: "33060"
+          TABULARIS_TEST_MYSQL_USER: root
+          TABULARIS_TEST_MYSQL_PASSWORD: password
+        run: |
+          python3 - <<'PY'
+          p='src/drivers/mysql/cancel.rs'; s=open(p).read(); i=s.index('async fn until_cancelled'); j=s.index('killer.kill_query().await;',i)
+          open(p,'w').write(s[:j]+s[j:].replace('killer.kill_query().await;','let _ = &killer;',1))
+          PY
+          if cargo test --test mysql_cancellable_query -- --include-ignored; then echo "still passes"; exit 1; fi
+          git checkout -q -- .
+
       - name: Verify MySQL socket and TCP authentication
         working-directory: src-tauri
         env:
@@ -92,7 +113,7 @@ jobs:
   # which the tests require, so the server starts here with a throwaway
   # certificate instead of as a service.
   test-mariadb:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -112,6 +133,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-mysql-
 
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc && df -h /
       - name: Install system dependencies
         run: |
           sudo apt-get update
