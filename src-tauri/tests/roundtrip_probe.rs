@@ -424,6 +424,50 @@ async fn my_grid_and_csv_show_wide_decimal() {
     assert_eq!(csv.lines().nth(1).unwrap(), original[0], "left = CSV export, right = database");
 }
 
+/// The same through the driver call the SQL editor uses, with a control first.
+#[tokio::test]
+async fn my_failed_import_then_editor_insert_is_committed() {
+    let mut m = my("editor").await;
+    let dst = m.dst.clone();
+    m.admin
+        .execute(sqlx::raw_sql(&format!("CREATE TABLE {dst}.edits (id INT PRIMARY KEY)")))
+        .await
+        .unwrap();
+    let mut params = my_params(&dst);
+    params.connection_id = Some("dst".into());
+    let driver = tabularis_lib::drivers::registry::get_driver("mysql").await.unwrap();
+    for id in 0..20 {
+        driver
+            .execute_query(&params, &format!("INSERT INTO edits VALUES ({id})"), None, 1, None)
+            .await
+            .expect("insert");
+    }
+    let count = "SELECT CAST(COUNT(*) AS CHAR) FROM {db}.edits";
+    assert_eq!(m.read(&dst, count).await, vec!["20".to_string()], "control, before any import");
+
+    let path = m.dir.path().join("broken.sql");
+    std::fs::write(&path, "SELECT * FROM table_that_does_not_exist;\n").unwrap();
+    assert!(import(&m.rt, "dst", &path).await.is_err());
+
+    let mut reported_ok = 0;
+    for id in 100..120 {
+        let result = driver
+            .execute_query(&params, &format!("INSERT INTO edits VALUES ({id})"), None, 1, None)
+            .await;
+        if result.is_ok() {
+            reported_ok += 1;
+        } else {
+            println!("insert {id}: {result:?}");
+        }
+    }
+    println!("inserts reported as successful after the failed import: {reported_ok}");
+    assert_eq!(
+        m.read(&dst, count).await,
+        vec![(20 + reported_ok).to_string()],
+        "left = rows another connection sees, right = rows Tabularis reported as written"
+    );
+}
+
 // ---------------------------------------------------------------- SQLite
 
 fn lite_params(path: &Path) -> ConnectionParams {
