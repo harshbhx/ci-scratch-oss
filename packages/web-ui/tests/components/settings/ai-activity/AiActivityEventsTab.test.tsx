@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     explain: vi.fn(),
 }));
 
+vi.mock('lucide-react', async (importOriginal) => await importOriginal());
 vi.mock('@/hooks/useAiActivity', () => ({
     clearAiActivity: vi.fn(),
     exportAiActivityCsv: vi.fn(),
