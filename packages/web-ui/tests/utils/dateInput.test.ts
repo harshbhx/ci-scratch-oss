@@ -238,7 +238,7 @@ describe('dateInput utils', () => {
             expect(formatDateTime({...dt, year: 202}, 'date')).toBe('0202-03-05');
         });
 
-        // "Set to server now" formats the server's answer this way.
+        // "Insert Current Timestamp" formats the server's answer this way.
         it('should write whole seconds without a time zone', () => {
             const now = parseDateTime('2026-02-24 15:30:00.123456+05:30');
             expect(formatDateTime(now, 'datetime')).toBe('2026-02-24 15:30:00');

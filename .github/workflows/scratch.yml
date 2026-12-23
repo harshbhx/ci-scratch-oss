@@ -32,3 +32,6 @@ jobs:
       - name: All frontend tests
         if: always()
         run: NO_COLOR=1 pnpm run test --run
+      - name: Frontend boundaries and build
+        if: always()
+        run: pnpm run web:boundaries && pnpm run build
