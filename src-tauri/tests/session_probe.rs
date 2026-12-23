@@ -1,0 +1,412 @@
+//! Research probe: what a connection carries from one action to the next.
+//! The "editor" runs statements the way the SQL editor does (tab sessions for
+//! MySQL, the driver's execute_query for SQLite); the "grid" uses the same
+//! application calls the data grid's save uses. Results are read over separate
+//! raw connections. Assertions state what a user would expect.
+
+use serde_json::{json, Value};
+use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection, Executor, MySqlConnection, Row, SqliteConnection};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tabularis_lib::application::records;
+use tabularis_lib::drivers::driver_trait::{DatabaseDriver, QuerySession};
+use tabularis_lib::drivers::mysql::{self, tab_session};
+use tabularis_lib::drivers::sqlite;
+use tabularis_lib::models::{ConnectionParams, ConnectionsFile, DatabaseSelection, SavedConnection};
+use tabularis_lib::pool_manager::close_pools_for_connection_id;
+use tabularis_lib::runtime::events::NoopRuntimeEvents;
+use tabularis_lib::runtime::paths::FixedRuntimePaths;
+use tabularis_lib::runtime::RuntimeContext;
+
+struct NoSecrets;
+impl tabularis_lib::runtime::secrets::RuntimeSecrets for NoSecrets {
+    fn get(&self, _a: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set(&self, _a: &str, _v: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete(&self, _a: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn runtime(dir: &Path, id: &str, params: &ConnectionParams) -> RuntimeContext {
+    let runtime = RuntimeContext::new(
+        Arc::new(FixedRuntimePaths::new(dir.to_path_buf(), dir.to_path_buf())),
+        Arc::new(NoopRuntimeEvents),
+        Arc::new(NoSecrets),
+    );
+    let mut saved = params.clone();
+    saved.connection_id = None;
+    let file = ConnectionsFile {
+        connections: vec![SavedConnection {
+            managed_by: None,
+            id: id.to_string(),
+            name: id.to_string(),
+            params: saved,
+            plugin_secret_keys: Vec::new(),
+            group_id: None,
+            sort_order: None,
+            detect_json_in_text_columns: None,
+            appearance: None,
+            tag_ids: Default::default(),
+            environment: None,
+            managed: Default::default(),
+        }],
+        ..Default::default()
+    };
+    tabularis_lib::persistence::save_connections_file(&runtime.paths.connections_file(), &file)
+        .expect("save connections");
+    runtime
+}
+
+fn map(pairs: &[(&str, Value)]) -> HashMap<String, Value> {
+    pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+}
+
+// ---------------------------------------------------------------- MySQL
+
+struct My {
+    admin: MySqlConnection,
+    params: ConnectionParams,
+    rt: RuntimeContext,
+    id: String,
+    a: String,
+    b: String,
+    _dir: tempfile::TempDir,
+}
+
+/// Two databases with the same tables; the connection is on `a`.
+async fn my(tag: &str) -> My {
+    tabularis_lib::drivers::registry::register_driver(mysql::MysqlDriver::new()).await;
+    let opts = MySqlConnectOptions::new()
+        .host("127.0.0.1")
+        .port(3306)
+        .username("root")
+        .password("root")
+        .ssl_mode(MySqlSslMode::Required);
+    let mut admin = MySqlConnection::connect_with(&opts).await.expect("connect mysql");
+    let (a, b) = (format!("{tag}_a"), format!("{tag}_b"));
+    for db in [&a, &b] {
+        let setup = format!(
+            "CREATE DATABASE {db}; \
+             CREATE TABLE {db}.t (id INT PRIMARY KEY, name VARCHAR(40)); \
+             INSERT INTO {db}.t VALUES (1, 'row of {db}'); \
+             CREATE TABLE {db}.child (id INT PRIMARY KEY, t_id INT, \
+               FOREIGN KEY (t_id) REFERENCES {db}.t(id)); \
+             INSERT INTO {db}.child VALUES (10, 1)"
+        );
+        admin.execute(sqlx::raw_sql(&setup)).await.expect("setup");
+    }
+    let id = format!("conn-{tag}");
+    let params = ConnectionParams {
+        driver: "mysql".into(),
+        host: Some("127.0.0.1".into()),
+        port: Some(3306),
+        username: Some("root".into()),
+        password: Some("root".into()),
+        database: DatabaseSelection::Single(a.clone()),
+        ssl_mode: Some("required".into()),
+        connection_id: Some(id.clone()),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path(), &id, &params);
+    My { admin, params, rt, id, a, b, _dir: dir }
+}
+
+impl My {
+    /// One Run in an editor tab (auto-commit).
+    async fn editor(&self, tab: &str, sql: &str) -> Result<Vec<Vec<Value>>, String> {
+        let tab = format!("{}-{tab}", self.id);
+        let out = tab_session::execute_query_in_session(
+            &self.params,
+            sql,
+            None,
+            1,
+            None,
+            Some(QuerySession::auto_commit(&tab)),
+        )
+        .await;
+        match out {
+            Ok((result, in_tx)) => {
+                println!("  editor[{tab}] `{sql}` -> rows={:?} in_transaction={in_tx}", result.rows);
+                Ok(result.rows)
+            }
+            Err(e) => {
+                println!("  editor[{tab}] `{sql}` -> ERROR {e}");
+                Err(e)
+            }
+        }
+    }
+
+    async fn where_am_i(&self, tab: &str) {
+        let _ = self.editor(tab, "SELECT CONNECTION_ID(), DATABASE()").await;
+    }
+
+    async fn grid_delete(&self, table: &str, id: i64) -> Result<u64, String> {
+        let out = records::delete_record(
+            &self.rt, None, &self.id, table.into(), map(&[("id", json!(id))]), None, None,
+        )
+        .await;
+        println!("  grid delete_record({table}, id={id}) -> {out:?}");
+        out
+    }
+
+    async fn names(&mut self, db: &str) -> Vec<String> {
+        let rows = self
+            .admin
+            .fetch_all(sqlx::raw_sql(&format!(
+                "SELECT CONCAT(id, ':', name) FROM {db}.t ORDER BY id"
+            )))
+            .await
+            .expect("read");
+        rows.iter().map(|r| r.try_get_unchecked::<String, _>(0).unwrap()).collect()
+    }
+
+    async fn report(&mut self) -> (Vec<String>, Vec<String>) {
+        let (a, b) = (self.a.clone(), self.b.clone());
+        let (ra, rb) = (self.names(&a).await, self.names(&b).await);
+        println!("  SERVER {a}.t = {ra:?}");
+        println!("  SERVER {b}.t = {rb:?}");
+        (ra, rb)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_control_grid_delete_hits_the_connections_database() {
+    let mut f = my("ctl_del").await;
+    f.editor("console", "SELECT 1").await.unwrap();
+    f.where_am_i("console").await;
+    f.grid_delete("child", 10).await.unwrap();
+    assert_eq!(f.grid_delete("t", 1).await, Ok(1));
+    let (a, b) = f.report().await;
+    assert!(a.is_empty(), "a row should be deleted: {a:?}");
+    assert_eq!(b.len(), 1, "other database untouched");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_use_in_editor_then_grid_delete() {
+    let mut f = my("use_del").await;
+    f.editor("table-tab", "SELECT id, name FROM t").await.unwrap();
+    f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    f.where_am_i("another-tab").await;
+    f.editor("another-tab", "SELECT id, name FROM t").await.unwrap();
+    // Foreign keys: remove the child in both so only the database matters.
+    let setup = format!("DELETE FROM {}.child; DELETE FROM {}.child", f.a, f.b);
+    f.admin.execute(sqlx::raw_sql(&setup)).await.unwrap();
+    f.grid_delete("t", 1).await.ok();
+    let (a, b) = f.report().await;
+    assert_eq!(b.len(), 1, "the grid of database a deleted the row of database b");
+    assert!(a.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_use_in_editor_then_grid_update_and_insert() {
+    let mut f = my("use_upd").await;
+    f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    let updated = records::update_record(
+        &f.rt, None, &f.id, "t".into(), map(&[("id", json!(1))]), "name".into(),
+        json!("edited in the grid"), None, None, None,
+    )
+    .await;
+    println!("  grid update_record -> {updated:?}");
+    let inserted = records::insert_record(
+        &f.rt, None, &f.id, "t".into(),
+        map(&[("id", json!(2)), ("name", json!("new grid row"))]), None, None,
+    )
+    .await;
+    println!("  grid insert_record -> {inserted:?}");
+    let (a, b) = f.report().await;
+    assert!(b.len() == 1 && !b[0].contains("edited"), "b was written: {b:?}");
+    assert_eq!(a.len(), 2, "a should hold the edit and the new row: {a:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_use_inside_a_run_all_script_then_grid_delete() {
+    let mut f = my("use_batch").await;
+    let queries = vec![format!("USE {}", f.b), "SELECT COUNT(*) FROM t".to_string()];
+    let tab = format!("{}-console", f.id);
+    let (results, _) = tab_session::execute_batch_in_session(
+        &f.params, &queries, None, 1, None, Some(QuerySession::auto_commit(&tab)), None,
+    )
+    .await
+    .unwrap();
+    println!("  batch errors: {:?}", results.iter().map(|r| r.error.clone()).collect::<Vec<_>>());
+    let setup = format!("DELETE FROM {}.child; DELETE FROM {}.child", f.a, f.b);
+    f.admin.execute(sqlx::raw_sql(&setup)).await.unwrap();
+    f.grid_delete("t", 1).await.ok();
+    let (_, b) = f.report().await;
+    assert_eq!(b.len(), 1, "row of b deleted through a's grid");
+}
+
+/// The desktop app pings every 30 s with `USE <primary>`: does one ping heal it?
+#[tokio::test(flavor = "multi_thread")]
+async fn my_use_then_one_health_ping_then_grid_delete() {
+    let mut f = my("use_ping").await;
+    f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    mysql::MysqlDriver::new().ping(&f.params).await.expect("ping");
+    let setup = format!("DELETE FROM {}.child; DELETE FROM {}.child", f.a, f.b);
+    f.admin.execute(sqlx::raw_sql(&setup)).await.unwrap();
+    f.grid_delete("t", 1).await.ok();
+    let (_, b) = f.report().await;
+    assert_eq!(b.len(), 1, "row of b deleted even after a ping");
+}
+
+/// A pool that already holds several connections: how often is the wrong one used?
+#[tokio::test(flavor = "multi_thread")]
+async fn my_use_with_a_warm_pool() {
+    let mut f = my("use_warm").await;
+    let warm = tokio::join!(
+        f.editor("w1", "SELECT SLEEP(1)"),
+        f.editor("w2", "SELECT SLEEP(1)"),
+        f.editor("w3", "SELECT SLEEP(1)"),
+        f.editor("w4", "SELECT SLEEP(1)"),
+        f.editor("w5", "SELECT SLEEP(1)")
+    );
+    assert!(warm.0.is_ok() && warm.4.is_ok());
+    f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    for n in 100..120 {
+        records::insert_record(
+            &f.rt, None, &f.id, "t".into(),
+            map(&[("id", json!(n)), ("name", json!("warm"))]), None, None,
+        )
+        .await
+        .expect("insert");
+    }
+    let (a, b) = f.report().await;
+    println!("  20 grid inserts: {} landed in a, {} in b", a.len() - 1, b.len() - 1);
+    assert_eq!(b.len(), 1, "grid inserts landed in b");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_control_grid_delete_of_a_referenced_row_is_refused() {
+    let mut f = my("ctl_fk").await;
+    f.editor("console", "SELECT 1").await.unwrap();
+    assert!(f.grid_delete("t", 1).await.is_err());
+    f.report().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_session_variable_from_editor_reaches_the_grid() {
+    let mut f = my("fk_off").await;
+    f.editor("console", "SET FOREIGN_KEY_CHECKS = 0").await.unwrap();
+    let out = f.grid_delete("t", 1).await;
+    f.report().await;
+    assert!(out.is_err(), "grid delete ran with the console tab's FOREIGN_KEY_CHECKS=0: {out:?}");
+}
+
+// ---------------------------------------------------------------- SQLite
+
+struct Lite {
+    params: ConnectionParams,
+    rt: RuntimeContext,
+    id: String,
+    path: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+async fn raw(path: &Path) -> SqliteConnection {
+    SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(1)),
+    )
+    .await
+    .unwrap()
+}
+
+async fn lite(tag: &str) -> Lite {
+    tabularis_lib::drivers::registry::register_driver(sqlite::SqliteDriver::new()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.db");
+    let mut c = raw(&path).await;
+    c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t VALUES (1, 'first')")
+        .await
+        .unwrap();
+    c.close().await.unwrap();
+    let id = format!("lite-{tag}");
+    let params = ConnectionParams {
+        driver: "sqlite".into(),
+        database: DatabaseSelection::Single(path.to_string_lossy().into_owned()),
+        connection_id: Some(id.clone()),
+        ..Default::default()
+    };
+    let rt = runtime(dir.path(), &id, &params);
+    Lite { params, rt, id, path, _dir: dir }
+}
+
+impl Lite {
+    async fn editor(&self, sql: &str) -> Result<(), String> {
+        let tab = format!("{}-console", self.id);
+        let out = sqlite::SqliteDriver::new()
+            .execute_query_in_session(
+                &self.params, sql, None, 1, None, Some(QuerySession::auto_commit(&tab)),
+            )
+            .await;
+        match out {
+            Ok((r, in_tx)) => {
+                println!("  editor `{sql}` -> rows={:?} in_transaction={in_tx}", r.rows);
+                Ok(())
+            }
+            Err(e) => {
+                println!("  editor `{sql}` -> ERROR {e}");
+                Err(e)
+            }
+        }
+    }
+
+    async fn grid_insert(&self, id: i64) -> Result<u64, String> {
+        let out = records::insert_record(
+            &self.rt, None, &self.id, "t".into(),
+            map(&[("id", json!(id)), ("name", json!("from grid"))]), None, None,
+        )
+        .await;
+        println!("  grid insert_record(id={id}) -> {out:?}");
+        out
+    }
+
+    async fn committed(&self) -> i64 {
+        let mut c = raw(&self.path).await;
+        let n: i64 = c.fetch_one("SELECT COUNT(*) FROM t").await.unwrap().get(0);
+        c.close().await.unwrap();
+        n
+    }
+
+    async fn disconnect(&self) {
+        close_pools_for_connection_id("sqlite", &self.id).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lite_control_grid_insert_is_saved() {
+    let f = lite("ctl").await;
+    f.editor("SELECT 1").await.unwrap();
+    assert_eq!(f.grid_insert(2).await, Ok(1));
+    assert_eq!(f.committed().await, 2);
+    f.disconnect().await;
+    assert_eq!(f.committed().await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lite_begin_in_editor_then_grid_insert_then_disconnect() {
+    let f = lite("begin").await;
+    f.editor("BEGIN").await.unwrap();
+    assert_eq!(f.grid_insert(2).await, Ok(1), "the grid reports success");
+    println!("  rows other programs see while connected: {}", f.committed().await);
+    let mut other = raw(&f.path).await;
+    let write = other.execute("INSERT INTO t VALUES (99, 'other program')").await;
+    println!("  another program writing: {:?}", write.map(|r| r.rows_affected()).map_err(|e| e.to_string()));
+    other.close().await.unwrap();
+    f.disconnect().await;
+    let mut c = raw(&f.path).await;
+    let kept: i64 = c.fetch_one("SELECT COUNT(*) FROM t WHERE id = 2").await.unwrap().get(0);
+    println!("  after disconnect, grid row present: {kept}");
+    assert_eq!(kept, 1, "the row the grid reported saved is gone");
+}
