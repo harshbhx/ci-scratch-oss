@@ -1,0 +1,93 @@
+site_name: Precogly Documentation
+site_description: Documentation for Precogly — the open-source threat modeling platform
+site_url: https://precogly.github.io/precogly
+repo_url: https://github.com/precogly/precogly
+repo_name: precogly/precogly
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+  icon:
+    repo: fontawesome/brands/github
+
+nav:
+  - Home: index.md
+  - Changelog: changelog.md
+  - Getting Started:
+      - Installation: getting-started/installation.md
+      - Quickstart: getting-started/quickstart.md
+      - Configuration: getting-started/configuration.md
+      - Local Podman (rootless): getting-started/local-podman.md
+  - Concepts:
+      - Library Packs: concepts/library-packs.md
+      - DFD Editor: concepts/dfd-editor.md
+      - Threat Analysis: concepts/threat-analysis.md
+      - Use Cases and Abuse Cases: concepts/use-cases-and-abuse-cases.md
+      - Threat Model as Code: concepts/threat-model-as-code.md
+      - Zones and Boundaries: concepts/zones-and-boundaries.md
+      - Platform Controls: concepts/platform-controls.md
+      - Completion Status: concepts/completion-status.md
+      - Reference Images: concepts/reference-images.md
+      - Org Hierarchy: concepts/org-hierarchy.md
+      - Roles and Permissions: concepts/roles-and-permissions.md
+      - Connected Systems & TMs: concepts/connected-systems-tm.md
+      - Magic Links: concepts/magic-links.md
+  - Guides:
+      - Creating a Threat Model: guides/creating-threat-model.md
+      - End-to-End Assessment Workflow: guides/end-to-end-assessment-workflow.md
+      - Guest Editor: guides/guest-editor.md
+      - Pentest Scope: guides/pentests.md
+      - Importing & Exporting: guides/importing-exporting.md
+      - Compliance Mapping: guides/compliance-mapping.md
+      - Report Generation: guides/report-generation.md
+      - Collaborative Review and Handoff: guides/collaborative-review-and-handoff.md
+      - AI Features: guides/ai-features.md
+      - AI Threat Model Generation: guides/ai-threat-model-generation.md
+      - MCP Server: guides/mcp.md
+  - Recipes:
+      - IEC 62443: recipes/iec-62443.md
+      - EU Banking: recipes/eu-banking.md
+  - API:
+      - Overview: api/overview.md
+  - Contributing:
+      - Overview: contributing/index.md
+      - Development Setup: contributing/development-setup.md
+      - Creating Library Packs: contributing/creating-library-packs.md
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true

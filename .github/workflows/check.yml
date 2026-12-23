@@ -1,0 +1,81 @@
+name: precogly 472
+on:
+  push:
+    branches: [ci/precogly-472]
+permissions:
+  contents: read
+env:
+  BASE: a03e8ab
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: precogly/precogly, path: base, fetch-depth: 50 }
+      - run: git -C base checkout $BASE
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: mv base /tmp/base && cd frontend && npm ci
+      - name: typecheck
+        run: cd frontend && npx tsc -b
+      - name: unit tests
+        if: always()
+        run: cd frontend && npx vitest run
+      - name: eslint
+        if: always()
+        run: |
+          cd frontend && npx eslint . > /tmp/lint-branch.txt; echo "branch exit $?"; tail -5 /tmp/lint-branch.txt
+          cp -r node_modules /tmp/base/frontend/ && cd /tmp/base/frontend && npx eslint . > /tmp/lint-base.txt; echo "base exit $?"; tail -5 /tmp/lint-base.txt
+          cd $GITHUB_WORKSPACE/frontend && npx eslint --max-warnings 0 src/features/dfd-editor/components/threat-analysis/AddThreatDialog.tsx src/features/threat-models/api/threats.ts src/features/threat-models/__tests__/create-threats-in-order.test.ts src/features/dfd-editor/__tests__/e2e/add-library-threats.signed-in.spec.ts
+      - name: build
+        if: always()
+        run: cd frontend && npm run build 2>&1 | tail -15
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, branch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        if: matrix.side == 'base'
+        with: { repository: precogly/precogly, path: base, fetch-depth: 50 }
+      - name: choose the tree
+        run: |
+          if [ "${{ matrix.side }}" = base ]; then
+            git -C base checkout $BASE
+            cp frontend/src/features/dfd-editor/__tests__/e2e/add-library-threats.signed-in.spec.ts base/frontend/src/features/dfd-editor/__tests__/e2e/
+            mv base /tmp/app
+          else
+            cp -r "$GITHUB_WORKSPACE" /tmp/app
+          fi
+          cp ci472/shots.mjs /tmp/app/frontend/
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: cd /tmp/app && docker compose up -d --build db backend frontend
+      - run: cd /tmp/app/frontend && npm ci && npx playwright install --with-deps chromium
+      - name: new spec (must fail on base)
+        run: |
+          cd /tmp/app/frontend
+          if npx playwright test --project=signed-in add-library-threats; then echo PASSED; [ "${{ matrix.side }}" = branch ]; else echo FAILED; [ "${{ matrix.side }}" = base ]; fi
+      - name: new spec again on the same data
+        if: matrix.side == 'branch' && !cancelled()
+        run: cd /tmp/app/frontend && npx playwright test --project=signed-in add-library-threats
+      - name: whole e2e suite
+        if: matrix.side == 'branch' && !cancelled()
+        run: cd /tmp/app/frontend && npx playwright test
+      - name: pictures
+        if: ${{ !cancelled() }}
+        run: cd /tmp/app/frontend && node shots.mjs ${{ matrix.side }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.side }}
+          path: |
+            /tmp/app/frontend/shots
+            /tmp/app/frontend/test-results
+          if-no-files-found: ignore
+      - if: failure()
+        run: cd /tmp/app && docker compose logs --tail 80 backend frontend

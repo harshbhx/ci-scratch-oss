@@ -1,0 +1,47 @@
+.DS_Store
+# Environment
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+build/
+backend/venv/
+# uv puts the workspace venv at the root; backend/.venv predates that.
+.venv/
+backend/.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Node
+node_modules/
+dist/
+
+# IDE
+.vscode/
+.idea/
+
+# Django
+backend/staticfiles/
+backend/media/
+
+# MkDocs
+site/
+
+# Local working files (session notes, scratch artifacts)
+SESSION.md
+tmp/
+docs/design/
+
+# Proposed icon (pending approval)
+frontend/src/features/ai/components/OwlMark_proposed.tsx
+
+# Claude Code MCP server config (local, points at a dev backend)
+.mcp.json
