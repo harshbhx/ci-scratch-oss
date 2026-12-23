@@ -536,7 +536,11 @@ export function useCreateThreats() {
     mutationFn: createThreatsInOrder,
     // Offline, fail at once: the default waits for a connection, and the dialog with it.
     networkMode: 'always',
-    onSuccess: () => invalidateThreatReaders(queryClient),
+    onSuccess: (failedInputs, inputs) => {
+      // Nothing saved, nothing to refresh: a refresh against a server that is
+      // down replaces the page, and the dialog on it, with an error.
+      if (failedInputs.length < inputs.length) invalidateThreatReaders(queryClient)
+    },
   })
 }
 
