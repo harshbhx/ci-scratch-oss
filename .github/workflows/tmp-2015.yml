@@ -78,7 +78,7 @@ jobs:
           F=packages/web-ui/src/components/settings/ai-activity/AiActivityEventsTab.tsx
           cp $F /tmp/tab.tsx; sed -i '/database={explainTarget/d' $F
           if pnpm run test --run packages/web-ui/tests/components/settings/ai-activity/AiActivityEventsTab.test.tsx > /tmp/f.txt 2>&1; then echo STILL PASSES; exit 1; fi
-          cat /tmp/f.txt; grep -q 'AssertionError' /tmp/f.txt; grep -qE '2 failed.*1 passed' /tmp/f.txt; cp /tmp/tab.tsx $F
+          sed -i 's/\x1b\[[0-9;]*m//g' /tmp/f.txt; cat /tmp/f.txt; grep -q 'AssertionError' /tmp/f.txt; grep -qE 'Tests .*3 failed' /tmp/f.txt; cp /tmp/tab.tsx $F
       - run: pnpm run test --run packages/web-ui/tests/components/settings/ai-activity
       - run: pnpm run typecheck
       - run: pnpm run lint
