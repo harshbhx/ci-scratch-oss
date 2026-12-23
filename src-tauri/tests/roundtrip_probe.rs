@@ -17,7 +17,7 @@ use tabularis_lib::drivers::{mysql, sqlite};
 use tabularis_lib::dump_commands::DumpOptions;
 use tabularis_lib::export::{run_export, ExportCancellationState, ExportFormat};
 use tabularis_lib::models::{ConnectionParams, ConnectionsFile, DatabaseSelection, SavedConnection};
-use tabularis_lib::pool_manager::get_mysql_pool;
+use tabularis_lib::pool_manager::{close_pool_with_id, get_mysql_pool};
 use tabularis_lib::runtime::events::NoopRuntimeEvents;
 use tabularis_lib::runtime::paths::FixedRuntimePaths;
 use tabularis_lib::runtime::RuntimeContext;
@@ -466,6 +466,112 @@ async fn my_failed_import_then_editor_insert_is_committed() {
         vec![(20 + reported_ok).to_string()],
         "left = rows another connection sees, right = rows Tabularis reported as written"
     );
+}
+
+async fn poisoned(tag: &str) -> (My, ConnectionParams) {
+    let mut m = my(tag).await;
+    let dst = m.dst.clone();
+    m.admin
+        .execute(sqlx::raw_sql(&format!("CREATE TABLE {dst}.edits (id INT PRIMARY KEY, v INT)")))
+        .await
+        .unwrap();
+    let path = m.dir.path().join("broken.sql");
+    std::fs::write(&path, "SELECT * FROM table_that_does_not_exist;\n").unwrap();
+    assert!(import(&m.rt, "dst", &path).await.is_err());
+    let mut params = my_params(&dst);
+    params.connection_id = Some("dst".into());
+    (m, params)
+}
+
+async fn count_edits(m: &mut My) -> String {
+    let dst = m.dst.clone();
+    m.read(&dst, "SELECT CAST(COUNT(*) AS CHAR) FROM {db}.edits").await.remove(0)
+}
+
+/// The SQL editor's own call: a tab session, auto-commit mode.
+#[tokio::test]
+async fn my_after_failed_import_editor_tab() {
+    use tabularis_lib::drivers::driver_trait::QuerySession;
+    let (mut m, params) = poisoned("tabs").await;
+    let driver = tabularis_lib::drivers::registry::get_driver("mysql").await.unwrap();
+    for (n, tab) in ["tab-a", "tab-b", "tab-c", "tab-d"].iter().enumerate() {
+        for i in 0..3 {
+            let id = n * 10 + i;
+            let outcome = driver
+                .execute_query_in_session(
+                    &params,
+                    &format!("INSERT INTO edits VALUES ({id}, 0)"),
+                    None,
+                    1,
+                    None,
+                    Some(QuerySession { id: tab, manual_commit: false }),
+                )
+                .await;
+            match outcome {
+                Ok((_, open)) => println!("{tab} insert {id}: ok, tab reports open transaction = {open}"),
+                Err(e) => println!("{tab} insert {id}: {e}"),
+            }
+        }
+    }
+    println!("EDITOR rows visible outside: {} of 12", count_edits(&mut m).await);
+    for tab in ["tab-a", "tab-b", "tab-c", "tab-d"] {
+        driver.release_session(tab).await;
+    }
+    println!("EDITOR after closing tabs: {} of 12", count_edits(&mut m).await);
+    close_pool_with_id(&params, Some("dst")).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(count_edits(&mut m).await, "12", "left = rows after disconnect, right = rows the editor reported as written");
+}
+
+/// The data grid's "new row" call.
+#[tokio::test]
+async fn my_after_failed_import_grid_insert() {
+    let (mut m, params) = poisoned("grid").await;
+    let driver = tabularis_lib::drivers::registry::get_driver("mysql").await.unwrap();
+    for id in 0..12 {
+        let data = std::collections::HashMap::from([
+            ("id".to_string(), serde_json::json!(id)),
+            ("v".to_string(), serde_json::json!(0)),
+        ]);
+        let affected = driver
+            .insert_record(&params, "edits", data, None, 1 << 20)
+            .await
+            .expect("insert_record");
+        assert_eq!(affected, 1);
+    }
+    println!("GRID rows visible outside: {} of 12", count_edits(&mut m).await);
+    close_pool_with_id(&params, Some("dst")).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(count_edits(&mut m).await, "12", "left = rows after disconnect, right = rows the grid reported as written");
+}
+
+#[tokio::test]
+async fn my_extra_binary16() {
+    let mut m = my("xbin").await;
+    m.run("CREATE TABLE t (id BINARY(16) PRIMARY KEY); INSERT INTO t VALUES (X'F47AC10B58CC4372A5670E02B2C3D479')").await;
+    m.check("t", "SELECT HEX(id) FROM {db}.t").await;
+}
+
+#[tokio::test]
+async fn my_extra_bit_unsigned() {
+    let mut m = my("xbit").await;
+    m.run("CREATE TABLE t (id INT PRIMARY KEY, b BIT(8), w BIT(64), u BIGINT UNSIGNED, e ENUM('a','b c'), s SET('x','y'), y YEAR); INSERT INTO t VALUES (1, b'10100101', b'1111111111111111111111111111111111111111111111111111111111111111', 18446744073709551615, 'b c', 'x,y', 2026), (2, b'0', NULL, 0, 'a', '', 1901)").await;
+    m.check("t", "SELECT CONCAT_WS('|', id, HEX(b), IFNULL(HEX(w),'N'), u, e, s, y) FROM {db}.t ORDER BY id").await;
+}
+
+#[tokio::test]
+async fn my_extra_names_composite_empty() {
+    let mut m = my("xname").await;
+    m.run("CREATE TABLE `order` (`select` INT, `a col` INT, `key` VARCHAR(10), PRIMARY KEY (`select`, `a col`)); INSERT INTO `order` VALUES (1,2,'x'); CREATE TABLE nothing (id INT PRIMARY KEY)").await;
+    let (src, dst) = (m.src.clone(), m.dst.clone());
+    let sql = "SELECT CONCAT_WS('|', `select`, `a col`, `key`) FROM {db}.`order`";
+    let original = m.read(&src, sql).await;
+    let path = m.dir.path().join("dump.sql");
+    dump(&m.rt, "src", &path, None).await;
+    import(&m.rt, "dst", &path).await.expect("import");
+    assert_eq!(m.read(&dst, sql).await, original);
+    let empty = m.read(&dst, "SELECT CAST(COUNT(*) AS CHAR) FROM {db}.nothing").await;
+    assert_eq!(empty, vec!["0".to_string()]);
 }
 
 // ---------------------------------------------------------------- SQLite
