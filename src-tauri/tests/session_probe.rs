@@ -545,3 +545,105 @@ async fn r2_lite_begin_insert_commit_in_separate_runs() {
     println!("  kept after disconnect: {}", f.committed().await - 1);
     assert!(begin.is_ok() && insert.is_ok() && commit.is_ok());
 }
+
+// ---------------------------------------------------------------- run 3
+
+/// The grid's update carries the old value. `same`: does b's row hold it too?
+async fn ui_style_updates(tag: &str, same: bool) {
+    let mut f = my(tag).await;
+    for db in [f.a.clone(), f.b.clone()] {
+        for n in 2..=20 {
+            let name = if same { "old".to_string() } else { format!("old in {db}") };
+            let sql = format!("INSERT INTO {db}.t VALUES ({n}, '{name}')");
+            f.admin.execute(sqlx::raw_sql(&sql)).await.unwrap();
+        }
+    }
+    let a = f.a.clone();
+    f.editor("console", "SELECT 1").await.unwrap();
+    f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    let old_in_a = if same { "old".to_string() } else { format!("old in {a}") };
+    let (mut ok1, mut zero, mut err) = (0, 0, 0);
+    for n in 2..=20 {
+        let out = records::update_record(
+            &f.rt, None, &f.id, "t".into(), map(&[("id", json!(n))]), "name".into(),
+            json!("edited"), Some(map(&[("name", json!(old_in_a.clone()))])), None, None,
+        )
+        .await;
+        match out {
+            Ok(1) => ok1 += 1,
+            Ok(_) => zero += 1,
+            Err(e) => {
+                println!("  update {n} -> {e}");
+                err += 1
+            }
+        }
+    }
+    let (a, b) = f.report().await;
+    let edited = |rows: &[String]| rows.iter().filter(|r| r.ends_with(":edited")).count();
+    println!(
+        "  19 updates with old value: Ok(1)={ok1} Ok(0)={zero} Err={err}; edited in a={} in b={}",
+        edited(&a),
+        edited(&b)
+    );
+    assert_eq!((edited(&a), edited(&b)), (19, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r3_my_update_with_old_value_rows_identical() {
+    ui_style_updates("r3_same", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r3_my_update_with_old_value_rows_differ() {
+    ui_style_updates("r3_diff", false).await;
+}
+
+async fn twenty_deletes(tag: &str, use_b: bool) {
+    let mut f = my(tag).await;
+    for db in [f.a.clone(), f.b.clone()] {
+        let mut sql = format!("DELETE FROM {db}.child; ");
+        for n in 2..=20 {
+            sql.push_str(&format!("INSERT INTO {db}.t VALUES ({n}, 'p'); "));
+        }
+        f.admin.execute(sqlx::raw_sql(&sql)).await.unwrap();
+    }
+    f.editor("console", "SELECT 1").await.unwrap();
+    if use_b {
+        f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    }
+    processlist(&mut f, "before deletes").await;
+    for n in 1..=20 {
+        f.grid_delete("t", n).await.ok();
+    }
+    let (a, b) = f.report().await;
+    let (from_a, from_b) = (20 - a.len(), 20 - b.len());
+    println!("  20 grid deletes: {from_a} removed from a, {from_b} removed from b");
+    assert_eq!((from_a, from_b), (20, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r3_my_control_twenty_deletes_without_use() {
+    twenty_deletes("r3_delctl", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r3_my_twenty_deletes_after_use() {
+    twenty_deletes("r3_del", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn r3_my_warm_pool_logged() {
+    let mut f = my("r3_warm").await;
+    add_trigger(&mut f).await;
+    let _ = tokio::join!(
+        f.editor("w1", "SELECT SLEEP(1)"),
+        f.editor("w2", "SELECT SLEEP(1)"),
+        f.editor("w3", "SELECT SLEEP(1)"),
+        f.editor("w4", "SELECT SLEEP(1)"),
+        f.editor("w5", "SELECT SLEEP(1)")
+    );
+    processlist(&mut f, "after warming").await;
+    f.editor("console", &format!("USE {}", f.b)).await.unwrap();
+    processlist(&mut f, "after USE").await;
+    assert_eq!(twenty_inserts(&mut f).await, (20, 0));
+}
