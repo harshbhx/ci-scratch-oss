@@ -18,7 +18,7 @@ impl RuntimeSecrets for UnavailableSecrets {
 }
 
 #[tokio::test]
-async fn mysql_column_previews_without_comment_text_stay_offline() {
+async fn mysql_add_column_preview_without_comment_text_stays_offline() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = RuntimeContext::new(
         Arc::new(FixedRuntimePaths::new(
@@ -53,19 +53,13 @@ async fn mysql_column_previews_without_comment_text_stay_offline() {
         comment: None,
         on_update: None,
     };
-    let added = get_add_column_sql(&runtime, "offline", "t".into(), column.clone(), None, None)
+    let added = get_add_column_sql(&runtime, "offline", "t".into(), column, None, None)
         .await
         .unwrap();
     assert_eq!(
         added,
         ["ALTER TABLE `t` ADD COLUMN `label` VARCHAR(20) NOT NULL DEFAULT 'new'"]
     );
-    let mut old = column.clone();
-    old.comment = Some("old comment".into());
-    let changed = get_alter_column_sql(&runtime, "offline", "t".into(), old, column, None, None)
-        .await
-        .unwrap();
-    assert!(changed[0].ends_with(" COMMENT ''"));
 }
 
 /// The marker that says the reference system of a spatial column could not be
@@ -198,22 +192,16 @@ mod unknown_srid_statements {
     async fn an_alter_with_a_known_reference_system_is_not_refused() {
         // The attribute of a spatial column whose reference system is known
         // is a declaration, so it belongs in the statement.
-        let (runtime, _temp) = runtime_with(
-            "mysql",
-            crate::drivers::registry::register_driver(crate::drivers::mysql::MysqlDriver::new()),
-        )
-        .await;
-        let statements = get_alter_column_sql(
-            &runtime,
-            "offline",
-            "t".into(),
-            marked("p", "point SRID 4326"),
-            marked("q", "point SRID 4326"),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+        // The offline builder: the application command reads the server.
+        let statements = crate::drivers::mysql::MysqlDriver::new()
+            .get_alter_column_sql(
+                "t",
+                marked("p", "point SRID 4326"),
+                marked("q", "point SRID 4326"),
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(
             statements,
             ["ALTER TABLE `t` CHANGE `p` `q` point SRID 4326 NULL"]
