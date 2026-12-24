@@ -1,0 +1,43 @@
+name: ddl
+on:
+  push:
+    branches: [ci/ddl-edit]
+permissions: {contents: read}
+concurrency: {group: scratch-ddl-edit, cancel-in-progress: true}
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {engine: mysql, image: 'mysql:8.4'}
+          - {engine: mariadb, image: 'mariadb:11.4'}
+          - {engine: sqlite, image: ''}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: {CARGO_PROFILE_DEV_DEBUG: "0", DDL_ENGINE: "${{ matrix.engine }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - name: database server
+        if: matrix.image != ''
+        run: |
+          docker run -d --name db -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -e MARIADB_ROOT_PASSWORD=root ${{ matrix.image }}
+          for i in $(seq 90); do docker exec db sh -c 'command -v mysqladmin >/dev/null && mysqladmin ping -h127.0.0.1 -uroot -proot || mariadb-admin ping -h127.0.0.1 -uroot -proot' && exit 0; sleep 2; done; docker logs db; exit 1
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true, shared-key: ddl}
+      - name: phase 1 read metadata
+        working-directory: src-tauri
+        run: cargo test --locked --test ddl_probe -- --ignored --exact phase1_dump --nocapture
+      - name: phase 2 web UI builds payloads
+        run: pnpm run test --run packages/web-ui/tests/utils/zz_ddl_probe
+      - name: phase 3 apply and compare
+        working-directory: src-tauri
+        run: cargo test --locked --test ddl_probe -- --test-threads=1 --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "ddl-${{ matrix.engine }}", path: "/tmp/ddl/*.json"}
