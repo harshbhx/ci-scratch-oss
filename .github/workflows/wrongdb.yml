@@ -1,0 +1,52 @@
+name: wrongdb
+on:
+  push:
+    branches: ['ci/wrongdb-*']
+permissions: {contents: read}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mysql:8.4']
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TABULARIS_TEST_MYSQL: "1"
+      TABULARIS_TEST_MYSQL_HOST: 127.0.0.1
+      TABULARIS_TEST_MYSQL_PORT: "33060"
+      TABULARIS_TEST_MYSQL_USER: root
+      TABULARIS_TEST_MYSQL_PASSWORD: password
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true, shared-key: roundtrip}
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev && mkdir -p packages/web-ui/dist
+      - name: Start the server with TLS
+        run: |
+          tls="$RUNNER_TEMP/tls"; mkdir -p "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem"
+          chmod 644 "$tls"/*.pem
+          case "${{ matrix.image }}" in
+            mariadb*) args="--ssl-cert=/etc/mysql/tls/cert.pem --ssl-key=/etc/mysql/tls/key.pem"; cli=mariadb ;;
+            *) args=""; cli=mysql ;;
+          esac
+          docker run -d --name db -p 33060:3306 -e MYSQL_ROOT_PASSWORD=password -v "$tls:/etc/mysql/tls:ro" ${{ matrix.image }} $args
+          for _ in $(seq 1 60); do
+            docker exec db $cli -h127.0.0.1 -uroot -ppassword -e 'SELECT 1' >/dev/null 2>&1 && exit 0
+            sleep 2
+          done
+          docker logs db; exit 1
+      - name: New tests
+        working-directory: src-tauri
+        run: cargo test --locked --test mysql_use_database -- --include-ignored --nocapture
+      - name: Format and clippy
+        if: ${{ !cancelled() && matrix.image == 'mysql:8.4' && github.ref_name != 'ci/wrongdb-red' }}
+        working-directory: src-tauri
+        run: |
+          rustup component add rustfmt clippy
+          rustfmt --edition 2021 --check tests/mysql_use_database.rs src/drivers/mysql/cancel.rs src/drivers/mysql/stmt_classify.rs src/drivers/mysql/stmt_classify_tests.rs
+          cargo clippy --locked --all-targets 2>&1 | tee clippy.log
+          ! grep -nE -A6 '^(warning|error)' clippy.log | grep -E 'mysql_use_database|mysql/cancel.rs|mysql/stmt_classify'
