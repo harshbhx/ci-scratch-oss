@@ -2,12 +2,14 @@ use super::connection_files::GeneratedFile;
 use super::file_transfers::{ClaimedUpload, FileTransferStore};
 use super::table_row_transfers;
 use crate::commands::{register_abort_handle, unregister_abort_handle, AbortHandleMap};
-use crate::drivers::driver_trait::{DatabaseDriver, DatabaseSqlCapabilities};
+use crate::drivers::driver_trait::{DatabaseDriver, DatabaseSqlCapabilities, DriverCapabilities};
+use crate::drivers::sql_syntax::SqlSyntax;
 use crate::drivers::{mysql, sqlite};
 use crate::dump_utils::DumpDialect;
 use crate::models::{ConnectionParams, Pagination, TableColumn};
 use crate::pool_manager::{get_mysql_pool, get_sqlite_pool};
 use crate::runtime::RuntimeContext;
+use crate::table_sql::{Scanner, SqlScanRules};
 use crate::table_transfer::TableTransferRequest;
 use flate2::read::MultiGzDecoder;
 use futures::TryStreamExt;
@@ -1154,7 +1156,6 @@ async fn execute_import(
             "This file or driver does not support creating a database during import".into(),
         );
     }
-    let mut stream = SqlStatementStream::new(reader);
     emit_progress(
         runtime,
         session_id,
@@ -1170,6 +1171,8 @@ async fn execute_import(
 
     match driver {
         "mysql" => {
+            let mut stream =
+                SqlStatementStream::new(reader, scan_rules(driver, &drv.manifest().capabilities));
             let pool = get_mysql_pool(params).await?;
             let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
             for statement in [
@@ -1205,6 +1208,8 @@ async fn execute_import(
             emit_import_complete(runtime, session_id, connection_id, executed);
         }
         "sqlite" => {
+            let mut stream =
+                SqlStatementStream::new(reader, scan_rules(driver, &drv.manifest().capabilities));
             let pool = get_sqlite_pool(params).await?;
             let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
             let mut executed = 0;
@@ -1228,6 +1233,9 @@ async fn execute_import(
             } else {
                 schema
             };
+            // The connection driver's capabilities, which the dump writes with.
+            let mut stream =
+                SqlStatementStream::new(reader, scan_rules(driver, &drv.manifest().capabilities));
             // Plugin RPC calls are independent: a failed import can leave prior statements committed.
             let mut executed = 0;
             while let Some(statement) = stream.next_statement()? {
@@ -1292,8 +1300,19 @@ fn statement_error(executed: usize, error: impl std::fmt::Display, statement: &s
     )
 }
 
+/// How "Run SQL File" reads quotes and comments for a driver.
+fn scan_rules(driver: &str, capabilities: &DriverCapabilities) -> SqlScanRules {
+    SqlScanRules::new(
+        &SqlSyntax::resolve(capabilities),
+        &DumpDialect::from_capabilities(driver, capabilities),
+    )
+}
+
+/// Splits a script into statements. A statement ends at a `;` that closes a
+/// line outside quotes and block comments.
 struct SqlStatementStream<R: BufRead> {
     reader: R,
+    rules: SqlScanRules,
     current_statement: String,
     line_buffer: Vec<u8>,
     /// Bound on one statement, its lines and the comment lines between
@@ -1303,13 +1322,18 @@ struct SqlStatementStream<R: BufRead> {
 }
 
 impl<R: BufRead> SqlStatementStream<R> {
-    fn new(reader: R) -> Self {
-        Self::with_limit(reader, super::file_transfers::MAX_FILE_TRANSFER_BYTES)
+    fn new(reader: R, rules: SqlScanRules) -> Self {
+        Self::with_limit(
+            reader,
+            rules,
+            super::file_transfers::MAX_FILE_TRANSFER_BYTES,
+        )
     }
 
-    fn with_limit(reader: R, max_statement_bytes: u64) -> Self {
+    fn with_limit(reader: R, rules: SqlScanRules, max_statement_bytes: u64) -> Self {
         Self {
             reader,
+            rules,
             current_statement: String::new(),
             line_buffer: Vec::new(),
             max_statement_bytes,
@@ -1317,6 +1341,8 @@ impl<R: BufRead> SqlStatementStream<R> {
     }
 
     fn next_statement(&mut self) -> Result<Option<String>, String> {
+        // Every statement starts outside quotes and comments.
+        let mut scanner = Scanner::new(&self.rules);
         loop {
             self.line_buffer.clear();
             let remaining = self
@@ -1345,11 +1371,13 @@ impl<R: BufRead> SqlStatementStream<R> {
             let line = std::str::from_utf8(&self.line_buffer)
                 .map_err(|_| "stream did not contain valid UTF-8".to_string())?;
             let trimmed = line.trim();
-            if trimmed.starts_with("--") || trimmed.is_empty() {
+            // Inside a quoted value or a block comment these lines are content.
+            if scanner.in_code() && (trimmed.starts_with("--") || trimmed.is_empty()) {
                 continue;
             }
+            scanner.feed(line);
             self.current_statement.push_str(line);
-            if trimmed.ends_with(';') {
+            if scanner.in_code() && trimmed.ends_with(';') {
                 return Ok(Some(
                     std::mem::take(&mut self.current_statement)
                         .trim()
