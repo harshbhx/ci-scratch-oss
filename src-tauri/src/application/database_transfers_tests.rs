@@ -490,7 +490,7 @@ fn streams_sql_statements_and_ignores_line_comments() {
         b"-- dump header\nCREATE TABLE users (id INTEGER);\n\nINSERT INTO users VALUES (1);\n"
             .to_vec(),
     );
-    let mut stream = SqlStatementStream::new(BufReader::new(input));
+    let mut stream = SqlStatementStream::new(BufReader::new(input), rules_of("sqlite"));
 
     assert_eq!(
         stream.next_statement().unwrap().as_deref(),
@@ -503,12 +503,75 @@ fn streams_sql_statements_and_ignores_line_comments() {
     assert_eq!(stream.next_statement().unwrap(), None);
 }
 
+fn rules_of(driver: &str) -> SqlScanRules {
+    let capabilities = match driver {
+        "mysql" => crate::drivers::mysql::MysqlDriver::new()
+            .manifest()
+            .capabilities
+            .clone(),
+        "sqlite" => crate::drivers::sqlite::SqliteDriver::new()
+            .manifest()
+            .capabilities
+            .clone(),
+        // A plugin that declares no dialect is read as PostgreSQL.
+        _ => {
+            let mut capabilities = crate::drivers::sqlite::SqliteDriver::new()
+                .manifest()
+                .capabilities
+                .clone();
+            capabilities.sql_dialect = None;
+            capabilities
+        }
+    };
+    scan_rules(driver, &capabilities)
+}
+
+fn statements(driver: &str, script: &str) -> Vec<String> {
+    let mut stream = SqlStatementStream::new(Cursor::new(script.as_bytes()), rules_of(driver));
+    std::iter::from_fn(|| stream.next_statement().unwrap()).collect()
+}
+
+#[test]
+fn quoted_values_and_block_comments_are_not_split_or_trimmed() {
+    let value = "INSERT INTO t VALUES ('a;\n\n-- not a comment\nit''s');";
+    let comment = "/* a;\n-- b\n\nc; */ SELECT 1;";
+    for driver in ["mysql", "sqlite", "postgres"] {
+        let script = format!("-- don't open a string\n{value}\n\n{comment}\n");
+        assert_eq!(statements(driver, &script), [value, comment], "{driver}");
+    }
+}
+
+#[test]
+fn backslash_escapes_and_dollar_quotes_follow_the_driver() {
+    let escaped = "INSERT INTO t VALUES ('a\\';\nb');";
+    assert_eq!(statements("mysql", escaped), [escaped]);
+    let literal = "INSERT INTO t VALUES ('C:\\');";
+    assert_eq!(
+        statements("sqlite", &format!("{literal}\nSELECT 1;")),
+        [literal, "SELECT 1;"]
+    );
+    let function = "CREATE FUNCTION f() RETURNS int AS $$\nSELECT 1;\n$$ LANGUAGE sql;";
+    assert_eq!(statements("postgres", function), [function]);
+}
+
+#[test]
+fn a_one_line_body_stays_one_statement() {
+    let trigger = "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; SELECT 2; END;";
+    let script = format!("# isn't SQL\n{trigger}\nSELECT 1; -- it's done\nSELECT 2;\n");
+    assert_eq!(
+        statements("mysql", &script)[0],
+        format!("# isn't SQL\n{trigger}")
+    );
+    assert_eq!(statements("sqlite", trigger), [trigger]);
+}
+
 #[test]
 fn bounds_each_statement_and_line_but_not_the_whole_script() {
     // Each statement is 10 bytes plus a newline; the script is far over the limit.
     let script = "SELECT 01;\n".repeat(50);
     let mut stream = SqlStatementStream::with_limit(
         BufReader::new(gzip_reader(Cursor::new(gzip(script.as_bytes())))),
+        rules_of("sqlite"),
         11,
     );
     let mut statements = 0;
@@ -527,6 +590,7 @@ fn bounds_each_statement_and_line_but_not_the_whole_script() {
     for (label, input) in too_long {
         let mut stream = SqlStatementStream::with_limit(
             BufReader::new(gzip_reader(Cursor::new(gzip(input)))),
+            rules_of("sqlite"),
             11,
         );
         let error = loop {
@@ -542,7 +606,11 @@ fn bounds_each_statement_and_line_but_not_the_whole_script() {
         );
     }
 
-    let mut stream = SqlStatementStream::with_limit(Cursor::new(vec![b'S', 0xff, b';']), 11);
+    let mut stream = SqlStatementStream::with_limit(
+        Cursor::new(vec![b'S', 0xff, b';']),
+        rules_of("sqlite"),
+        11,
+    );
     assert_eq!(
         stream.next_statement().unwrap_err(),
         "stream did not contain valid UTF-8"
@@ -1166,4 +1234,76 @@ fn test_plugin_dump_has_more_a_short_page_without_pagination_ends_the_fetch() {
 #[test]
 fn test_plugin_dump_has_more_an_empty_page_without_pagination_ends_the_fetch() {
     assert!(!plugin_dump_has_more(None, 0, 1000));
+}
+
+#[tokio::test]
+async fn sqlite_import_keeps_every_line_of_a_multiline_value() {
+    let _registry_guard = crate::drivers::registry::REGISTRY_TEST_LOCK.lock().await;
+    crate::drivers::registry::register_driver(crate::drivers::sqlite::SqliteDriver::new()).await;
+    let source_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(source_dir.path());
+    let source = sqlite_params(source_dir.path());
+    let target = sqlite_params(target_dir.path());
+    let values = [
+        "para one\n\npara two",
+        "Regards\n-- \nHarsh\nbye",
+        "a = 1;\nb = 2",
+        "it's;\r\n\r\n/* here",
+    ];
+
+    let pool = get_sqlite_pool(&source).await.unwrap();
+    sqlx::query("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for value in values {
+        sqlx::query("INSERT INTO notes (body) VALUES (?)")
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let path = source_dir.path().join("dump.sql");
+    write_dump(
+        &runtime,
+        None,
+        "source",
+        &path,
+        &source,
+        "sqlite",
+        None,
+        &DumpOptions {
+            format: None,
+            structure: true,
+            data: true,
+            tables: None,
+        },
+    )
+    .await
+    .unwrap();
+    execute_import(
+        &runtime,
+        None,
+        &path,
+        "dump.sql",
+        "target",
+        &target,
+        "sqlite",
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let pool = get_sqlite_pool(&target).await.unwrap();
+    let restored: Vec<String> = sqlx::query("SELECT body FROM notes ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(restored, values);
 }
