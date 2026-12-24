@@ -1,0 +1,109 @@
+name: tmp-followups
+on:
+  push:
+    branches: [ci/followups]
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  SYS_DEPS: libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: red-point1
+            commit: dbfa060b7
+            old: src-tauri/src/mcp/result_pages.rs
+            cmd: cargo test --locked --lib -- background_results_do_not_push_out_others
+          - name: check-commit-1
+            commit: dbfa060b7
+            cmd: cargo check --locked --tests
+          - name: check-commit-2
+            commit: 361aebef9
+            cmd: cargo check --locked --tests
+          - name: check-commit-3
+            commit: 377e81647
+            cmd: cargo check --locked --tests
+          - name: lib
+            commit: 291b1326d
+            cmd: cargo test --locked --lib
+          - name: integration
+            commit: 291b1326d
+            cmd: cargo test --locked --test mcp_background_queries --test mcp_tunnel_shutdown
+          - name: server-only
+            commit: 291b1326d
+            cmd: cargo check --locked --no-default-features --bin tabularis
+          - name: clippy
+            commit: 291b1326d
+            cmd: |
+              rustup component add clippy rustfmt
+              cargo clippy --locked --all-targets 2>&1 | tee /tmp/clippy.txt | tail -5
+              echo "== touched files"
+              grep -E -B12 -A3 -- '--> src/(mcp/(mod|query_call|background_queries|result_pages|read_only_tests)|application/query_jobs)' /tmp/clippy.txt || echo none
+              echo "== rustfmt"
+              rustfmt --edition 2021 --check src/mcp/query_call.rs src/mcp/result_pages.rs src/mcp/background_queries.rs src/mcp/mod.rs src/application/query_jobs.rs && echo fmt-ok
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 12}
+      - run: git checkout -q ${{ matrix.commit }}
+      - if: matrix.old
+        run: git checkout 7e993309e -- ${{ matrix.old }}
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - run: ${{ matrix.cmd }}
+        working-directory: src-tauri
+  mysql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mysql:8.4', 'mysql:5.7-debian']
+    services:
+      mysql:
+        image: ${{ matrix.image }}
+        ports: ['33060:3306']
+        env:
+          MYSQL_ROOT_PASSWORD: password
+          MYSQL_DATABASE: testdb
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 10s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - working-directory: src-tauri
+        env:
+          RUST_TEST_THREADS: "1"
+          TABULARIS_TEST_MYSQL: "1"
+          TABULARIS_TEST_MYSQL_HOST: 127.0.0.1
+          TABULARIS_TEST_MYSQL_PORT: "33060"
+          TABULARIS_TEST_MYSQL_USER: root
+          TABULARIS_TEST_MYSQL_PASSWORD: password
+        run: cargo test --locked --test mysql_cancellable_query --test mysql_read_only -- --include-ignored
+  mariadb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - run: |
+          tls="$RUNNER_TEMP/mariadb-tls"; mkdir -p "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem"
+          chmod 644 "$tls/key.pem" "$tls/cert.pem"
+          docker run -d --name mariadb -p 33060:3306 -e MARIADB_ROOT_PASSWORD=password -e MARIADB_DATABASE=testdb \
+            -v "$tls:/etc/mysql/tls:ro" mariadb:10.11 --ssl-cert=/etc/mysql/tls/cert.pem --ssl-key=/etc/mysql/tls/key.pem
+          for _ in $(seq 1 30); do docker exec mariadb mariadb -h127.0.0.1 -uroot -ppassword -e 'SELECT 1' >/dev/null 2>&1 && exit 0; sleep 2; done
+          exit 1
+      - working-directory: src-tauri
+        env:
+          RUST_TEST_THREADS: "1"
+          TABULARIS_TEST_MYSQL: "1"
+          TABULARIS_TEST_MYSQL_HOST: 127.0.0.1
+          TABULARIS_TEST_MYSQL_PORT: "33060"
+          TABULARIS_TEST_MYSQL_USER: root
+          TABULARIS_TEST_MYSQL_PASSWORD: password
+        run: cargo test --locked --test mysql_cancellable_query -- --include-ignored
