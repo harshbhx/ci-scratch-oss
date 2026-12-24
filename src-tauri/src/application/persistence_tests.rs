@@ -590,3 +590,73 @@ fn set_last_active_connection_for_desktop_rejects_malformed_config() {
     assert!(result.is_err());
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), malformed);
 }
+
+// ---- state probe: a full disk. PROBE_FULL_DIR is a tiny tmpfs made by CI. ----
+fn probe_fill(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::io::Write;
+    let filler = dir.join("filler.bin");
+    let mut file = std::fs::File::create(&filler).unwrap();
+    while file.write_all(&[0u8; 512]).is_ok() {}
+    filler
+}
+
+fn probe_tabs(bytes: usize) -> EditorPreferences {
+    EditorPreferences {
+        tabs: vec![serde_json::json!({"id": "tab-1", "query": "x".repeat(bytes)})],
+        active_tab_id: Some("tab-1".to_string()),
+    }
+}
+
+#[test]
+#[ignore]
+fn probe_full_disk_editor_tabs() {
+    let root = std::path::PathBuf::from(std::env::var("PROBE_FULL_DIR").unwrap());
+    let dir = tempfile::tempdir_in(&root).unwrap();
+    let runtime = runtime(dir.path());
+    let file = dir.path().join("preferences").join("conn").join("preferences.json");
+
+    save_editor_preferences_for_desktop(&runtime, "conn", &probe_tabs(3800)).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let filler = probe_fill(&root);
+
+    // The user types a few more lines: the tab grows past one 4 KiB block.
+    let result = save_editor_preferences_for_desktop(&runtime, "conn", &probe_tabs(4400));
+    let after = std::fs::read(&file).unwrap();
+    let load = load_editor_preferences_for_desktop(&runtime, "conn");
+    println!("save result: {result:?}");
+    println!("file before: {} bytes, after: {} bytes", before.len(), after.len());
+    println!("load after: {:?}", load.as_ref().map(|p| p.is_some()));
+    std::fs::remove_file(filler).unwrap();
+    assert!(result.is_err(), "the disk must really be full");
+    assert!(after == before, "the previous tabs file was destroyed");
+}
+
+#[test]
+#[ignore]
+fn probe_full_disk_control_config_keeps_old_file() {
+    let root = std::path::PathBuf::from(std::env::var("PROBE_FULL_DIR").unwrap());
+    let dir = tempfile::tempdir_in(&root).unwrap();
+    let runtime = runtime(dir.path());
+    let file = dir.path().join("config.json");
+
+    save_config(&runtime, AppConfig { language: Some("en".into()), ..Default::default() }).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let filler = probe_fill(&root);
+    let result = save_config(&runtime, AppConfig { language: Some("de".into()), ..Default::default() });
+    let after = std::fs::read(&file).unwrap();
+    println!("config save result: {:?}", result.as_ref().map(|_| ()));
+    std::fs::remove_file(filler).unwrap();
+    assert!(result.is_err(), "the disk must really be full");
+    assert!(after == before, "config.json changed");
+}
+
+#[test]
+#[ignore]
+fn probe_full_disk_control_tabs_save_with_room() {
+    let root = std::path::PathBuf::from(std::env::var("PROBE_FULL_DIR").unwrap());
+    let dir = tempfile::tempdir_in(&root).unwrap();
+    let runtime = runtime(dir.path());
+    save_editor_preferences_for_desktop(&runtime, "conn", &probe_tabs(3800)).unwrap();
+    save_editor_preferences_for_desktop(&runtime, "conn", &probe_tabs(4400)).unwrap();
+    assert!(load_editor_preferences_for_desktop(&runtime, "conn").unwrap().is_some());
+}

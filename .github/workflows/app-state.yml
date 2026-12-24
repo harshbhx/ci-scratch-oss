@@ -1,0 +1,32 @@
+name: app-state
+on:
+  push:
+    branches: [ci/app-state]
+permissions: {contents: read}
+concurrency: {group: scratch-app-state, cancel-in-progress: true}
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run test --run packages/web-ui/tests/contexts/zz_state_probe
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: {CARGO_PROFILE_DEV_DEBUG: "0"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true, shared-key: ddl}
+      - name: tiny disk
+        run: sudo mkdir /mnt/tiny && sudo mount -t tmpfs -o size=256k,mode=1777 tmpfs /mnt/tiny
+      - name: full-disk probes
+        working-directory: src-tauri
+        env: {PROBE_FULL_DIR: /mnt/tiny}
+        run: cargo test --locked --lib probe_full_disk -- --ignored --test-threads=1 --nocapture
