@@ -1,0 +1,25 @@
+name: tmp-hexprobe
+on:
+  push:
+    branches: [ci/tab-backup-hexprobe]
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["mysql:8.4", "mysql:5.7-debian", "mariadb:10.11"]
+    services:
+      db:
+        image: ${{ matrix.image }}
+        ports: ["33060:3306"]
+        env: {MYSQL_ROOT_PASSWORD: password, MARIADB_ROOT_PASSWORD: password}
+    steps:
+      - run: |
+          m() { mysql -h127.0.0.1 -P33060 -uroot -ppassword "$@"; }
+          for i in $(seq 60); do m -e 'select 1' >/dev/null 2>&1 && break; sleep 2; done
+          m -e 'CREATE DATABASE p; CREATE TABLE p.big (v mediumblob); INSERT INTO p.big VALUES (REPEAT(X'"'"'AB'"'"', 3000000)); SET GLOBAL max_allowed_packet = 4194304'
+          m --show-warnings p -e 'SELECT @@version, @@max_allowed_packet, LENGTH(v), LENGTH(HEX(v)) AS plain, LENGTH(IFNULL(HEX(v), "x")) AS marked, LENGTH(CASE WHEN v IS NULL THEN NULL ELSE HEX(v) END) AS cased FROM big'
+          m --show-warnings --binary-mode p -e 'SELECT CASE WHEN v IS NULL THEN NULL ELSE IFNULL(HEX(v), "too large") END FROM big' | awk '{print "row length", length($0)}'
