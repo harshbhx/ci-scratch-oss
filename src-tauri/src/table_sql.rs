@@ -580,27 +580,35 @@ enum ScanState {
 
 /// Walks SQL text one token start at a time and keeps the lexer state
 /// across calls, so it can be fed a file line by line.
-struct Scanner<'a> {
+pub(crate) struct Scanner<'a> {
     rules: &'a SqlScanRules,
     state: ScanState,
 }
 
 impl<'a> Scanner<'a> {
-    fn new(rules: &'a SqlScanRules) -> Self {
+    pub(crate) fn new(rules: &'a SqlScanRules) -> Self {
         Self {
             rules,
             state: ScanState::Code,
         }
     }
 
-    fn in_code(&self) -> bool {
+    pub(crate) fn in_code(&self) -> bool {
         self.state == ScanState::Code
+    }
+
+    /// Reads all of `text`, for a caller that finds statement ends itself.
+    pub(crate) fn feed(&mut self, text: &str) {
+        let mut at = 0;
+        while at < text.len() {
+            at += self.step(text, at).0;
+        }
     }
 
     /// Reads from byte `at` of `text`. Returns how many bytes it read and,
     /// when they are a plain code character (not part of a quote or a
     /// comment), that character.
-    fn step(&mut self, text: &str, at: usize) -> (usize, Option<char>) {
+    pub(crate) fn step(&mut self, text: &str, at: usize) -> (usize, Option<char>) {
         let rest = &text[at..];
         let Some(ch) = rest.chars().next() else {
             return (0, None);

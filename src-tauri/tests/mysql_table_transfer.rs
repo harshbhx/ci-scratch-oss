@@ -19,12 +19,15 @@ use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tabularis_lib::application::database_transfers::DumpCancellationState;
+use tabularis_lib::application::database_transfers::{
+    dump_database, import_database, DumpCancellationState, DumpDestination, ImportSource,
+};
 use tabularis_lib::application::table_transfers::{
     export_table, import_table, IfTableExists, TableExportDestination, TableExportOptions,
     TableImportOptions, TableImportSource,
 };
 use tabularis_lib::drivers::mysql;
+use tabularis_lib::dump_commands::DumpOptions;
 use tabularis_lib::export::ExportCancellationState;
 use tabularis_lib::models::{
     ConnectionParams, ConnectionsFile, DatabaseSelection, SavedConnection,
@@ -510,4 +513,125 @@ async fn table_round_trips_into_another_database() {
         cleanup_errors.is_empty(),
         "fixture cleanup failed: {cleanup_errors:?}"
     );
+}
+
+/// Multi-line text comes back from a database dump with every line.
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable local MySQL/MariaDB server with TLS"]
+async fn database_dump_restores_multiline_text() {
+    assert_eq!(required_env(""), "1", "set TABULARIS_TEST_MYSQL=1");
+    let host = required_env("_HOST");
+    let port: u16 = required_env("_PORT").parse().expect("valid MySQL port");
+    let username = required_env("_USER");
+    let password = required_env("_PASSWORD");
+    let options = MySqlConnectOptions::new()
+        .host(&host)
+        .port(port)
+        .username(&username)
+        .password(&password)
+        .ssl_mode(MySqlSslMode::Required);
+    let mut connection = MySqlConnection::connect_with(&options)
+        .await
+        .expect("cannot connect to the explicitly configured TLS test server");
+
+    tabularis_lib::drivers::registry::register_driver(mysql::MysqlDriver::new()).await;
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let source = format!("tabularis_text_src_{suffix}");
+    let target = format!("tabularis_text_dst_{suffix}");
+    let params = ConnectionParams {
+        driver: "mysql".into(),
+        host: Some(host),
+        port: Some(port),
+        username: Some(username),
+        password: Some(password),
+        database: DatabaseSelection::Single(source.clone()),
+        ssl_mode: Some("required".into()),
+        ..Default::default()
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = runtime(temp.path(), &params);
+
+    let outcome = AssertUnwindSafe(async {
+        for database in [&source, &target] {
+            execute(
+                &mut connection,
+                &format!("CREATE DATABASE {} CHARACTER SET utf8mb4", quoted(database)),
+            )
+            .await;
+        }
+        let table = format!("{}.notes", quoted(&source));
+        execute(
+            &mut connection,
+            &format!("CREATE TABLE {table} (id int PRIMARY KEY, body text)"),
+        )
+        .await;
+        execute(
+            &mut connection,
+            &format!(
+                "INSERT INTO {table} VALUES (1, 'para one\\n\\npara two'), \
+                 (2, 'Regards\\n-- \\nHarsh\\nbye'), (3, 'a = 1;\\nb = 2'), \
+                 (4, 'it''s \\\\;\\r\\n\\r\\n/* `here'), (5, '# one;\\n\\\\')"
+            ),
+        )
+        .await;
+
+        let path = temp.path().join("dump.sql");
+        dump_database(
+            &runtime,
+            &DumpCancellationState::default(),
+            None,
+            "mysql".to_string(),
+            DumpDestination::ServerPath(path.clone()),
+            DumpOptions {
+                format: None,
+                structure: true,
+                data: true,
+                tables: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .expect("dump");
+        import_database(
+            &runtime,
+            &DumpCancellationState::default(),
+            None,
+            "mysql".to_string(),
+            ImportSource::ServerPath(path),
+            None,
+            Some(target.clone()),
+            false,
+        )
+        .await
+        .expect("restore");
+
+        let read = |database: &str| {
+            format!(
+                "SELECT HEX(body) FROM {}.notes ORDER BY id",
+                quoted(database)
+            )
+        };
+        let original = text_rows(&mut connection, &read(&source)).await;
+        assert_eq!(text_rows(&mut connection, &read(&target)).await, original);
+    })
+    .catch_unwind()
+    .await;
+
+    for database in [&source, &target] {
+        close_pool(&ConnectionParams {
+            database: DatabaseSelection::Single(database.clone()),
+            connection_id: Some("mysql".into()),
+            ..params.clone()
+        })
+        .await;
+        execute(
+            &mut connection,
+            &format!("DROP DATABASE IF EXISTS {}", quoted(database)),
+        )
+        .await;
+    }
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
 }
