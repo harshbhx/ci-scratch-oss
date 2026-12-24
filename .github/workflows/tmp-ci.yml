@@ -1,0 +1,41 @@
+name: tmp-ci
+on:
+  push:
+    branches: [ci/lostsql-2412c]
+permissions: {contents: read}
+jobs:
+  red-without-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 3}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - run: git checkout HEAD~2 -- packages/web-ui/src
+      - run: pnpm run test --run packages/web-ui/tests/contexts/EditorConnectionWindow packages/web-ui/tests/utils/editor.test.ts
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 3}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - name: new tests
+        run: pnpm run test --run packages/web-ui/tests/contexts/EditorConnectionWindow packages/web-ui/tests/utils/editor.test.ts
+      - name: format diff
+        run: git diff --name-only HEAD~2 HEAD~1 | xargs npx prettier --write && git diff --exit-code
+      - name: lint
+        if: always()
+        run: git checkout -- . && rm .github/workflows/tmp-ci.yml && pnpm lint
+      - name: typecheck
+        if: always()
+        run: pnpm typecheck
+      - name: full suite
+        if: always()
+        run: pnpm test --run
