@@ -1167,3 +1167,67 @@ fn test_plugin_dump_has_more_a_short_page_without_pagination_ends_the_fetch() {
 fn test_plugin_dump_has_more_an_empty_page_without_pagination_ends_the_fetch() {
     assert!(!plugin_dump_has_more(None, 0, 1000));
 }
+
+#[tokio::test]
+async fn sqlite_dump_restores_binary_and_other_values_exactly() {
+    let _registry_guard = crate::drivers::registry::REGISTRY_TEST_LOCK.lock().await;
+    crate::drivers::registry::register_driver(crate::drivers::sqlite::SqliteDriver::new()).await;
+    let source_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(source_dir.path());
+    let source = sqlite_params(source_dir.path());
+    let target = sqlite_params(target_dir.path());
+
+    // The parent row is older than its child but sorts after it by key, so a
+    // dump ordered by primary key would not restore.
+    let pool = get_sqlite_pool(&source).await.unwrap();
+    for sql in [
+        "CREATE TABLE files (id TEXT PRIMARY KEY, parent TEXT REFERENCES files(id), \
+         data BLOB, ratio REAL, big INTEGER, size INTEGER GENERATED ALWAYS AS (length(data)))",
+        "INSERT INTO files (id, parent, data, ratio, big) VALUES \
+         ('z', NULL, X'00FF10FE', 0.30000000000000004, 9223372036854775807)",
+        "INSERT INTO files (id, parent, data) VALUES ('a', 'z', zeroblob(20000))",
+        "INSERT INTO files (id, data) VALUES ('empty', X''), ('none', NULL)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    let path = source_dir.path().join("dump.sql");
+    write_dump(
+        &runtime,
+        None,
+        "source",
+        &path,
+        &source,
+        "sqlite",
+        None,
+        &DumpOptions {
+            format: None,
+            structure: true,
+            data: true,
+            tables: None,
+        },
+    )
+    .await
+    .unwrap();
+    execute_import(
+        &runtime, None, &path, "dump.sql", "target", &target, "sqlite", None, false,
+    )
+    .await
+    .unwrap();
+
+    let read = "SELECT quote(id) || ' ' || quote(parent) || ' ' || typeof(data) || ' ' \
+                || quote(data) || ' ' || quote(ratio) || ' ' || quote(big) || ' ' \
+                || quote(size) FROM files ORDER BY id";
+    let mut restored = Vec::new();
+    for params in [&source, &target] {
+        let pool = get_sqlite_pool(params).await.unwrap();
+        let rows = sqlx::query(read).fetch_all(&pool).await.unwrap();
+        restored.push(
+            rows.iter()
+                .map(|row| row.get::<String, _>(0))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(restored[1], restored[0]);
+}
