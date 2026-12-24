@@ -13,7 +13,9 @@ it('builds the payloads', () => {
         const form = existingColumnForm(column, input.dataTypes, supportsColumnComments(input.capabilities));
         edit[name] = {
             old: buildColumnDefinition(form),
-            new: buildColumnDefinition({...form, name: 'v2'}),
+            new: buildColumnDefinition(
+                name.endsWith('_comment') ? {...form, comment: 'note'} : {...form, name: 'v2'},
+            ),
         };
     }
     const gen: Record<string, string[]> = {};

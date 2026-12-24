@@ -35,6 +35,8 @@ const EDITS: &[(&str, &str)] = &[
     ("check_column", "v INT NULL CHECK (v > 0)"),
     ("json_column", "v JSON NULL"),
     ("enum_escapes", "v ENUM('a\\\\b','it''s','Mixed','l1\\nl2') NOT NULL DEFAULT 'Mixed'"),
+    ("json_comment", "v JSON NULL"),
+    ("control_varbinary_no_default", "v VARBINARY(32) NULL"),
     ("zerofill", "v INT(6) UNSIGNED ZEROFILL NOT NULL DEFAULT 7"),
     ("decimal_unsigned", "v DECIMAL(12,4) UNSIGNED NULL DEFAULT 1.5"),
     ("datetime_fsp", "v DATETIME(6) NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)"),
@@ -251,6 +253,15 @@ async fn run_edit(case: &str) {
     }
     let after = show_create(&mut c, "t").await;
     println!("AFTER:\n{after}");
+    if case.ends_with("_comment") {
+        // The user only typed a comment.
+        assert_eq!(
+            after.contains("json_valid"),
+            before.contains("json_valid"),
+            "adding a comment changed the CHECK"
+        );
+        return;
+    }
     assert_eq!(after, before.replace("`v`", "`v2`"), "rename changed more than the name");
 }
 
@@ -407,6 +418,8 @@ cases!(run_edit:
     edit_invisible_on_update => "invisible_on_update",
     edit_check_column => "check_column",
     edit_json_column => "json_column",
+    edit_json_comment => "json_comment",
+    edit_control_varbinary_no_default => "control_varbinary_no_default",
     edit_enum_escapes => "enum_escapes",
     edit_zerofill => "zerofill",
     edit_decimal_unsigned => "decimal_unsigned",
@@ -435,3 +448,46 @@ cases!(run_gen_lite:
     lite_gen_unique_constraint => "unique_constraint",
     lite_gen_expression_default => "expression_default",
 );
+
+// What the changed definition does to new rows (runs after the edit_ tests).
+async fn insert_then_read(case: &str, insert: &str, read: &str) -> Result<String, String> {
+    let mut c = my_raw(Some(&format!("edit_{case}"))).await;
+    exec(&mut c, insert).await?;
+    let row = c.fetch_one(sqlx::raw_sql(read)).await.map_err(|e| e.to_string())?;
+    Ok(row
+        .try_get::<String, _>(0)
+        .unwrap_or_else(|_| String::from_utf8_lossy(&row.try_get::<Vec<u8>, _>(0).unwrap()).into_owned()))
+}
+
+#[tokio::test]
+async fn effect_varbinary_default_new_row() {
+    if is_sqlite() {
+        println!("SKIP (MySQL case)");
+        return;
+    }
+    let got = insert_then_read("varbinary_default", "INSERT INTO t (id) VALUES (1)", "SELECT HEX(v2) FROM t WHERE id=1").await;
+    println!("new row after rename, HEX(v2) = {got:?} (before the rename: 616263)");
+    assert_eq!(got.as_deref(), Ok("616263"));
+}
+
+#[tokio::test]
+async fn effect_json_column_rejects_text() {
+    if is_sqlite() {
+        println!("SKIP (MySQL case)");
+        return;
+    }
+    let got = insert_then_read("json_column", "INSERT INTO t (id, v2) VALUES (1, 'not json')", "SELECT v2 FROM t WHERE id=1").await;
+    println!("insert of non-JSON after rename: {got:?}");
+    assert!(got.is_err(), "non-JSON text accepted");
+}
+
+#[tokio::test]
+async fn effect_check_column_rejects_negative() {
+    if !is_mariadb() {
+        println!("SKIP (MariaDB case; MySQL refuses the rename)");
+        return;
+    }
+    let got = insert_then_read("check_column", "INSERT INTO t (id, v2) VALUES (1, -5)", "SELECT CAST(v2 AS CHAR) FROM t WHERE id=1").await;
+    println!("insert of -5 after rename: {got:?}");
+    assert!(got.is_err(), "-5 accepted despite CHECK (v > 0)");
+}

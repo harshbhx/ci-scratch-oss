@@ -13,6 +13,7 @@ jobs:
           - {engine: mysql, image: 'mysql:8.4'}
           - {engine: mariadb, image: 'mariadb:11.4'}
           - {engine: sqlite, image: ''}
+          - {engine: mariadb, image: 'mariadb:10.11'}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env: {CARGO_PROFILE_DEV_DEBUG: "0", DDL_ENGINE: "${{ matrix.engine }}"}
@@ -40,4 +41,4 @@ jobs:
         run: cargo test --locked --test ddl_probe -- --test-threads=1 --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "ddl-${{ matrix.engine }}", path: "/tmp/ddl/*.json"}
+        with: {name: "ddl-${{ strategy.job-index }}-${{ matrix.engine }}", path: "/tmp/ddl/*.json"}
