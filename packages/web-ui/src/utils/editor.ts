@@ -23,17 +23,42 @@ export function generateTabId(): string {
 export async function loadEditorPreferences(
     client: TypedCommandCaller,
     connectionId: string | null,
+    /** Called when the read failed or nothing has been saved for the connection. */
+    onNothingRead?: () => void,
 ): Promise<{tabs: Tab[]; activeTabId: string | null}> {
     if (!connectionId) return {tabs: [], activeTabId: null};
 
     try {
         const prefs = await client.call('load_editor_preferences', {connectionId});
+        if (!prefs) onNothingRead?.();
         const tabs = (prefs?.tabs || []).map(restoreTabFromStorage);
         return {tabs, activeTabId: prefs?.active_tab_id || null};
     } catch (e) {
         console.error('Failed to load editor preferences', e);
+        onNothingRead?.();
         return {tabs: [], activeTabId: null};
     }
+}
+
+/** The saved form of a tab as text, ignoring the order of object keys. */
+function savedForm(tab: Tab): string {
+    return JSON.stringify(cleanTabForStorage(tab), (_key, value) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+            ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+            : value,
+    );
+}
+
+/**
+ * The stored tabs, keeping the in-memory object (with its results and pending
+ * edits) for every tab whose saved form has not changed.
+ */
+export function mergeStoredTabs(held: Tab[], stored: Tab[]): Tab[] {
+    const heldById = new Map(held.map((tab) => [tab.id, tab]));
+    return stored.map((tab) => {
+        const live = heldById.get(tab.id);
+        return live && savedForm(live) === savedForm(tab) ? live : tab;
+    });
 }
 
 /** @deprecated Use loadEditorPreferences instead */
