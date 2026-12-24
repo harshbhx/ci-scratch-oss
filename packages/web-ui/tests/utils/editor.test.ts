@@ -31,6 +31,8 @@ import {
     calculateTotalPages,
     resolveTabPageSize,
     toSqlList,
+    mergeStoredTabs,
+    createInitialTabState as tabState,
 } from '@/utils/editor';
 
 describe('editor', () => {
@@ -1695,6 +1697,25 @@ describe('editor', () => {
             const result = closeTabsToRight(tabs, 'conn-1', 'p1', 'a');
             expect(result.newTabs.map((t) => t.id)).toEqual(['x', 'p1', 'p2']);
             expect(result.newActiveTabId).toBe('p1');
+        });
+    });
+
+    describe('mergeStoredTabs', () => {
+        const held = tabState('c', {
+            id: 't',
+            query: 'SELECT :a, :b',
+            queryParams: {b: '2', a: '1'},
+            result: {columns: [], rows: [], affected_rows: 0},
+        });
+
+        it('keeps the held tab when only the key order differs', () => {
+            const stored = {...held, queryParams: {a: '1', b: '2'}, result: null};
+            expect(mergeStoredTabs([held], [stored])[0]).toBe(held);
+        });
+
+        it('takes the stored tab when its saved form differs', () => {
+            const stored = {...held, query: 'SELECT 2', result: null};
+            expect(mergeStoredTabs([held], [stored])).toEqual([stored]);
         });
     });
 });

@@ -28,6 +28,7 @@ import {
     shouldUseCachedSchema,
     createSchemaCacheEntry,
     dropSchemaCacheForConnection,
+    mergeStoredTabs,
 } from '@/utils/editor';
 import {moveTab} from '@/utils/tabDnd';
 import {
@@ -203,6 +204,19 @@ export const EditorProvider = ({children}: {children: ReactNode}) => {
         forgetPinnedResultsOutside(openConnectionIds);
     }, [openConnectionIds]);
 
+    // Once a connection leaves this window (disconnected, or moved to its own
+    // window), another window may change its saved tabs. The copies held here
+    // must then be checked against storage before they are shown or saved again.
+    const previousOpenIdsRef = useRef(new Set<string>());
+    const staleTabsRef = useRef(new Set<string>());
+    useEffect(() => {
+        const open = new Set(openConnectionIds);
+        for (const id of previousOpenIdsRef.current) {
+            if (!open.has(id)) staleTabsRef.current.add(id);
+        }
+        previousOpenIdsRef.current = open;
+    }, [openConnectionIds]);
+
     // Load tabs from file storage when connection changes
     useEffect(() => {
         let cancelled = false;
@@ -218,7 +232,8 @@ export const EditorProvider = ({children}: {children: ReactNode}) => {
         // This connection's tabs are already live in memory. Storage copies are
         // saved result-stripped, so reloading them here would wipe the query
         // results of every tab whenever the user switches connections (#292).
-        if (tabsRef.current.some((t) => t.connectionId === activeConnectionId)) {
+        const hasLiveTabs = tabsRef.current.some((t) => t.connectionId === activeConnectionId);
+        if (hasLiveTabs && !staleTabsRef.current.has(activeConnectionId)) {
             loadedConnectionIdRef.current = activeConnectionId;
             setLoadedConnectionId(activeConnectionId);
             setIsLoading(false);
@@ -228,9 +243,14 @@ export const EditorProvider = ({children}: {children: ReactNode}) => {
         const loadPreferences = async () => {
             setIsLoading(true);
             try {
+                let nothingRead = false;
                 const {tabs: loadedTabs, activeTabId: loadedActiveTabId} =
-                    await loadEditorPreferences(client, activeConnectionId);
+                    await loadEditorPreferences(client, activeConnectionId, () => {
+                        nothingRead = true;
+                    });
                 if (cancelled) return;
+                // The read failed or found nothing: the tabs held here are all there is.
+                if (nothingRead && hasLiveTabs) return;
 
                 // Migrate old notebook tabs: notebookState → notebookId
                 for (const tab of loadedTabs) {
@@ -257,8 +277,9 @@ export const EditorProvider = ({children}: {children: ReactNode}) => {
                         const tabsFromOtherConnections = prev.filter(
                             (t) => t.connectionId !== activeConnectionId,
                         );
+                        const held = prev.filter((t) => t.connectionId === activeConnectionId);
                         return keepPinnedTabsFirst(
-                            [...tabsFromOtherConnections, ...loadedTabs],
+                            [...tabsFromOtherConnections, ...mergeStoredTabs(held, loadedTabs)],
                             activeConnectionId,
                         );
                     });
@@ -297,6 +318,7 @@ export const EditorProvider = ({children}: {children: ReactNode}) => {
                 }));
             } finally {
                 if (!cancelled) {
+                    staleTabsRef.current.delete(activeConnectionId);
                     loadedConnectionIdRef.current = activeConnectionId;
                     setLoadedConnectionId(activeConnectionId);
                     setIsLoading(false);
