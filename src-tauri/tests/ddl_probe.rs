@@ -36,6 +36,9 @@ const EDITS: &[(&str, &str)] = &[
     ("json_column", "v JSON NULL"),
     ("enum_escapes", "v ENUM('a\\\\b','it''s','Mixed','l1\\nl2') NOT NULL DEFAULT 'Mixed'"),
     ("json_comment", "v JSON NULL"),
+    ("varbinary_empty_default", "v VARBINARY(32) NOT NULL DEFAULT ''"),
+    ("auto_increment", "v INT NOT NULL AUTO_INCREMENT, UNIQUE KEY uk (v)"),
+    ("expression_default", "v VARCHAR(36) NOT NULL DEFAULT (uuid())"),
     ("control_varbinary_no_default", "v VARBINARY(32) NULL"),
     ("zerofill", "v INT(6) UNSIGNED ZEROFILL NOT NULL DEFAULT 7"),
     ("decimal_unsigned", "v DECIMAL(12,4) UNSIGNED NULL DEFAULT 1.5"),
@@ -56,6 +59,10 @@ fn gen_mysql() -> Vec<(&'static str, Vec<&'static str>, Vec<&'static str>)> {
         ("empty_default", vec!["CREATE TABLE t (id INT NOT NULL PRIMARY KEY, s VARCHAR(10) NOT NULL DEFAULT '')"], vec!["t"]),
         ("on_update", vec!["CREATE TABLE t (id INT NOT NULL PRIMARY KEY, ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)"], vec!["t"]),
         ("generated", vec!["CREATE TABLE t (id INT NOT NULL PRIMARY KEY, price INT, total INT GENERATED ALWAYS AS (price * 2) STORED)"], vec!["t"]),
+        ("text_default", vec!["CREATE TABLE t (id INT NOT NULL PRIMARY KEY, s VARCHAR(10) DEFAULT 'new')"], vec!["t"]),
+        ("digits_text_default", vec!["CREATE TABLE t (id INT NOT NULL PRIMARY KEY, s VARCHAR(10) DEFAULT '007')"], vec!["t"]),
+        ("enum_digit_default", vec!["CREATE TABLE t (id INT NOT NULL PRIMARY KEY, s ENUM('0','1') NOT NULL DEFAULT '1')"], vec!["t"]),
+        ("uuid_default", vec!["CREATE TABLE t (id INT NOT NULL PRIMARY KEY, s VARCHAR(36) DEFAULT (uuid()))"], vec!["t"]),
         ("prefix_unique", vec!["CREATE TABLE t (id INT NOT NULL PRIMARY KEY, email VARCHAR(255), UNIQUE KEY u_email (email(5)))"], vec!["t"]),
     ]
 }
@@ -192,9 +199,26 @@ async fn phase1_dump() {
             let db = format!("edit_{case}");
             fresh_db(&db).await;
             let mut c = my_raw(Some(&db)).await;
-            if let Err(e) = exec(&mut c, &format!("CREATE TABLE t (id INT NOT NULL PRIMARY KEY, {def})")).await {
+            if let Err(e) = exec(&mut c, &format!("CREATE TABLE t (id INT NOT NULL PRIMARY KEY, {def}, z INT)")).await {
                 println!("SETUP REJECTED {case}: {e}");
                 continue;
+            }
+            let bad = match *case {
+                "check_column" => Some("INSERT INTO t (id, v) VALUES (99, -5)"),
+                "json_column" => Some("INSERT INTO t (id, v) VALUES (99, 'not json')"),
+                _ => None,
+            };
+            if let Some(bad) = bad {
+                let r = exec(&mut c, bad).await;
+                println!("CONTROL before the edit, {case}: {r:?}");
+                assert!(r.is_err(), "control: bad value accepted before the edit");
+            }
+            if *case == "varbinary_default" {
+                exec(&mut c, "INSERT INTO t (id) VALUES (99)").await.unwrap();
+                let row = c.fetch_one(sqlx::raw_sql("SELECT HEX(v) FROM t WHERE id=99")).await.unwrap();
+                let hex: String = row.try_get::<String, _>(0).unwrap_or_else(|_| String::from_utf8_lossy(&row.try_get::<Vec<u8>, _>(0).unwrap()).into_owned());
+                println!("CONTROL before the edit, new row HEX(v) = {hex}");
+                assert_eq!(hex, "616263");
             }
             let cols = d.get_columns(&my_params(&db), "t", None).await.expect("columns");
             let col = cols.iter().find(|c| c.name == "v").unwrap();
@@ -419,6 +443,9 @@ cases!(run_edit:
     edit_check_column => "check_column",
     edit_json_column => "json_column",
     edit_json_comment => "json_comment",
+    edit_varbinary_empty_default => "varbinary_empty_default",
+    edit_auto_increment => "auto_increment",
+    edit_expression_default => "expression_default",
     edit_control_varbinary_no_default => "control_varbinary_no_default",
     edit_enum_escapes => "enum_escapes",
     edit_zerofill => "zerofill",
@@ -434,6 +461,10 @@ cases!(run_gen_mysql:
     my_gen_on_update => "on_update",
     my_gen_generated => "generated",
     my_gen_prefix_unique => "prefix_unique",
+    my_gen_text_default => "text_default",
+    my_gen_digits_text_default => "digits_text_default",
+    my_gen_enum_digit_default => "enum_digit_default",
+    my_gen_uuid_default => "uuid_default",
 );
 cases!(run_gen_lite:
     lite_gen_control => "control",
@@ -490,4 +521,19 @@ async fn effect_check_column_rejects_negative() {
     let got = insert_then_read("check_column", "INSERT INTO t (id, v2) VALUES (1, -5)", "SELECT CAST(v2 AS CHAR) FROM t WHERE id=1").await;
     println!("insert of -5 after rename: {got:?}");
     assert!(got.is_err(), "-5 accepted despite CHECK (v > 0)");
+}
+
+/// Does the proposed fix (RENAME COLUMN) keep a column CHECK?
+#[tokio::test]
+async fn fix_idea_rename_column_keeps_check() {
+    if is_sqlite() {
+        println!("SKIP (MySQL case)");
+        return;
+    }
+    fresh_db("fix_rename").await;
+    let mut c = my_raw(Some("fix_rename")).await;
+    exec(&mut c, "CREATE TABLE t (id INT PRIMARY KEY, v JSON NULL)").await.unwrap();
+    exec(&mut c, "ALTER TABLE t RENAME COLUMN v TO v2").await.unwrap();
+    println!("{}", show_create(&mut c, "t").await);
+    assert!(exec(&mut c, "INSERT INTO t VALUES (1, 'not json')").await.is_err());
 }
