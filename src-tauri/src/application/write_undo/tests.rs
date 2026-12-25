@@ -9,12 +9,15 @@ use crate::plugins::driver::{test_driver_with_manifest, test_manifest, RpcDriver
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
-const UPDATE: &str = "UPDATE items SET label = 'new' WHERE id < 3";
+/// The id of the plugin these tests answer as.
+pub(crate) const DRIVER: &str = "acme-pg";
+
+pub(crate) const UPDATE: &str = "UPDATE items SET label = 'new' WHERE id < 3";
 const DELETE: &str = "DELETE FROM items WHERE id < 3";
 const ROLLED_BACK: &str =
     "\n\nThe transaction was rolled back (a statement in it failed with an error that aborted the transaction).";
 
-type Steps = Arc<Mutex<Vec<&'static str>>>;
+pub(crate) type Steps = Arc<Mutex<Vec<&'static str>>>;
 
 /// Names a request by what it is for.
 fn step(method: &str, params: &Value) -> &'static str {
@@ -59,7 +62,7 @@ fn result(rows: Value, affected: u64) -> Value {
 }
 
 /// The answer to a read of rows, `[id, label]` each.
-fn read(rows: &[(&str, &str)], ours: bool) -> Value {
+pub(crate) fn read(rows: &[(&str, &str)], ours: bool) -> Value {
     if rows.is_empty() {
         return result(json!([[0, 0, 1, null]]), 0);
     }
@@ -70,8 +73,8 @@ fn read(rows: &[(&str, &str)], ours: bool) -> Value {
     result(json!(rows), 0)
 }
 
-const OLD: [(&str, &str); 2] = [("1", "a"), ("2", "b")];
-const NEW: [(&str, &str); 2] = [("1", "new"), ("2", "new")];
+pub(crate) const OLD: [(&str, &str); 2] = [("1", "a"), ("2", "b")];
+pub(crate) const NEW: [(&str, &str); 2] = [("1", "new"), ("2", "new")];
 
 fn default_answer(step: &str) -> Value {
     match step {
@@ -87,14 +90,14 @@ fn default_answer(step: &str) -> Value {
 
 /// A PostgreSQL plugin whose `special` answers replace the usual ones.
 /// `Err` is a statement that failed and ended the transaction.
-fn plugin<F>(mut special: F) -> (RpcDriver, Steps)
+pub(crate) fn plugin<F>(mut special: F) -> (RpcDriver, Steps)
 where
     F: FnMut(&'static str, usize) -> Option<Result<Value, String>> + Send + 'static,
 {
     let steps = Steps::default();
     let log = steps.clone();
     let mut manifest = test_manifest();
-    manifest.id = "acme-pg".to_string();
+    manifest.id = DRIVER.to_string();
     manifest.capabilities.sql_dialect = Some(SqlDialect::Postgres);
     manifest.capabilities.manual_commit = true;
     let driver = test_driver_with_manifest(manifest, move |rpc| {
@@ -135,7 +138,7 @@ fn steps(log: &Steps) -> Vec<&'static str> {
     log.lock().unwrap().clone()
 }
 
-fn times(log: &Steps, step: &str) -> usize {
+pub(crate) fn times(log: &Steps, step: &str) -> usize {
     steps(log).iter().filter(|seen| **seen == step).count()
 }
 
@@ -391,7 +394,7 @@ async fn a_failed_read_after_the_write_repeats_it_only_after_a_confirmed_rollbac
     assert_eq!(times(&log, "plain"), 0);
 }
 
-async fn captured(sql: &str) -> Captured {
+pub(crate) async fn captured(sql: &str) -> Captured {
     let deleted = sql == DELETE;
     let (driver, _) =
         plugin(move |step, _| (deleted && step == "after").then(|| Ok(read(&[], true))));
