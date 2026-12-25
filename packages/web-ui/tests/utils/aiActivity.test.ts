@@ -19,7 +19,9 @@ import {
     sortAiEvents,
     sortAiSessions,
     truncateQuery,
+    undoReasonKey,
 } from '@/utils/aiActivity';
+import en from '@/i18n/locales/en.json';
 import type {
     AiActivityEvent,
     AiNotebookExport,
@@ -72,6 +74,21 @@ describe('getQueryKindBadgeStyle', () => {
     it('falls back when null or unknown', () => {
         expect(getQueryKindBadgeStyle(null).text).toBe('text-muted');
         expect(getQueryKindBadgeStyle('garbage').text).toBe('text-muted');
+    });
+});
+
+describe('undoReasonKey', () => {
+    it('has a text for every reason the backend can store', () => {
+        const {unknown, ...known} = en.aiActivity.undo.reasons;
+        expect(unknown).toBeTruthy();
+        for (const reason of Object.keys(known)) {
+            expect(undoReasonKey(reason)).toBe(`aiActivity.undo.reasons.${reason}`);
+        }
+    });
+
+    it('falls back for a reason it does not know', () => {
+        expect(undoReasonKey('fromANewerBuild')).toBe('aiActivity.undo.reasons.unknown');
+        expect(undoReasonKey(undefined)).toBe('aiActivity.undo.reasons.unknown');
     });
 });
 
