@@ -39,6 +39,9 @@ const COPY_EXCLUDED: &[&str] = &[
     "tabularis.alive",
     "pending_approvals",
     ".mcp_session_state.json",
+    // Row data for undoing agent writes stays where it was captured.
+    crate::ai_undo::UNDO_DIR,
+    "ai_activity.lock",
 ];
 
 /// Where the active override comes from.
