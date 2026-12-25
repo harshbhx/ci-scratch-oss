@@ -246,7 +246,8 @@ export const EditorProvider = ({children}: {children: ReactNode}) => {
             setIsLoading(true);
             try {
                 // What is read has to be compared with the last save, so let it finish.
-                await runningSavesRef.current.get(activeConnectionId);
+                const runningSave = runningSavesRef.current.get(activeConnectionId);
+                if (runningSave) await runningSave;
                 if (cancelled) return;
                 let nothingRead = false;
                 const {tabs: loadedTabs, activeTabId: loadedActiveTabId} =
@@ -383,6 +384,9 @@ export const EditorProvider = ({children}: {children: ReactNode}) => {
             activeTabId,
         ).then((saved) => {
             if (saved) lastSavedTabsRef.current.set(activeConnectionId, connectionTabs);
+            if (runningSavesRef.current.get(activeConnectionId) === save) {
+                runningSavesRef.current.delete(activeConnectionId);
+            }
         });
         runningSavesRef.current.set(activeConnectionId, save);
     }, [client, tabs, activeTabIds, activeConnectionId, isLoading]);
