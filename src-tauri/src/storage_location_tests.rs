@@ -165,6 +165,7 @@ fn inspect_reports_missing_empty_and_populated_folders() {
 fn copyable_entries_exclude_local_runtime_state() {
     assert!(is_copyable_entry("connections.json"));
     assert!(is_copyable_entry("saved_queries"));
+    assert!(!is_copyable_entry("ai_undo"));
     assert!(is_copyable_entry("themes"));
     assert!(!is_copyable_entry(POINTER_FILE));
     assert!(!is_copyable_entry("plugins"));
