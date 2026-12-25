@@ -768,3 +768,90 @@ fn mcp_run_query(storage: &Path, data: &Path, connection: &str, sql: &str) -> Va
     child.wait().unwrap();
     answer
 }
+
+// ---- review probes: each asserts the suspected behaviour, so green = confirmed ----
+
+live_test!(review_xmax_filter_loses_the_write, h,
+    let mut seen = Vec::new();
+    for capture in [false, true] {
+        h.exec("DROP TABLE IF EXISTS {s}.x").await;
+        h.exec("CREATE TABLE {s}.x (id int PRIMARY KEY, a int)").await;
+        h.exec("INSERT INTO {s}.x VALUES (1, 1), (2, 1)").await;
+        let w = h.write_as(&h.params, "UPDATE {s}.x SET a = 2 WHERE xmax = 0", capture).await.unwrap();
+        let left = h.text("SELECT count(*)::text FROM {s}.x WHERE a = 1").await;
+        println!("PROBE xmax capture={capture} affected={} unchanged={left:?} undo={:?}", w.result.affected_rows, w.undo.err());
+        seen.push(w.result.affected_rows);
+    }
+    assert_eq!(seen, [2, 0]);
+);
+
+live_test!(review_delete_with_a_deferrable_unique_cannot_be_undone, h,
+    h.exec("CREATE TABLE {s}.d (id int PRIMARY KEY, a int UNIQUE DEFERRABLE)").await;
+    h.exec("INSERT INTO {s}.d VALUES (1, 1), (2, 2)").await;
+    let captured = h.captured("DELETE FROM {s}.d").await;
+    let error = h.undo(&captured).await.unwrap_err();
+    println!("PROBE deferrable: {error:?}");
+    assert_eq!(h.text("SELECT count(*)::text FROM {s}.d").await.as_deref(), Some("0"));
+);
+
+live_test!(review_shifted_unique_values_cannot_be_undone, h,
+    h.exec("CREATE TABLE {s}.p (id int PRIMARY KEY, pos int UNIQUE)").await;
+    h.exec("INSERT INTO {s}.p SELECT g, g + 1 FROM generate_series(1, 5) g").await;
+    let captured = h.captured("UPDATE {s}.p SET pos = pos - 1").await;
+    let error = h.undo(&captured).await.unwrap_err();
+    println!("PROBE shift: {error:?}");
+);
+
+live_test!(review_renamed_enum_label_puts_a_saved_value_in_the_error, h,
+    h.exec("CREATE TYPE {s}.st AS ENUM ('secretlabel', 'b')").await;
+    h.exec("CREATE TABLE {s}.e (id int PRIMARY KEY, s {s}.st)").await;
+    h.exec("INSERT INTO {s}.e VALUES (1, 'secretlabel')").await;
+    let captured = h.captured("DELETE FROM {s}.e").await;
+    h.exec("ALTER TYPE {s}.st RENAME VALUE 'secretlabel' TO 'c'").await;
+    let error = h.undo(&captured).await.unwrap_err();
+    println!("PROBE enum: {error:?}");
+    assert!(error.message.contains("secretlabel"));
+);
+
+live_test!(review_a_non_ascii_capital_is_folded_and_the_undo_fails, h,
+    h.exec("CREATE TABLE {s}.n (id int PRIMARY KEY, Änderung text)").await;
+    h.exec("INSERT INTO {s}.n VALUES (1, 'a')").await;
+    let captured = h.captured("UPDATE {s}.n SET Änderung = 'b' WHERE id = 1").await;
+    let error = h.undo(&captured).await.unwrap_err();
+    println!("PROBE fold: {error:?}");
+);
+
+live_test!(review_now_is_called_not_built_in, h,
+    h.exec("CREATE TABLE {s}.w (id int PRIMARY KEY, at timestamptz)").await;
+    h.exec("INSERT INTO {s}.w VALUES (1, NULL)").await;
+    assert_eq!(h.reason("UPDATE {s}.w SET at = now() WHERE id = 1").await, NoUndo::UnsupportedStatement);
+);
+
+live_test!(review_the_capture_lock_causes_a_deadlock, h,
+    let mut deadlocks = Vec::new();
+    for capture in [false, true] {
+        h.exec("DROP TABLE IF EXISTS {s}.kid, {s}.par").await;
+        h.exec("CREATE TABLE {s}.par (id int PRIMARY KEY, email text UNIQUE, note text)").await;
+        h.exec("CREATE TABLE {s}.kid (id int PRIMARY KEY, par int REFERENCES {s}.par)").await;
+        h.exec("INSERT INTO {s}.par VALUES (1, 'a', NULL)").await;
+        h.other("INSERT INTO {s}.kid VALUES (1, 1)").await;
+        let (written, other) = tokio::join!(
+            h.write_as(&h.params, "UPDATE {s}.par SET email = 'b' WHERE id = 1", capture),
+            async {
+                h.someone_waits().await;
+                let sql = h.sql("UPDATE {s}.par SET note = 'app' WHERE id = 1");
+                let session = QuerySession { id: &h.schema, manual_commit: true };
+                let other = h.driver
+                    .execute_query_in_session(&h.params, &sql, None, 1, None, Some(session))
+                    .await.map(|_| ());
+                let ended = h.driver.commit_session(&h.schema).await;
+                (other, ended)
+            }
+        );
+        let written = written.map(|w| (w.result.affected_rows, w.undo.err()));
+        println!("PROBE deadlock capture={capture} agent={written:?} other={other:?}");
+        let text = format!("{written:?} {other:?}");
+        deadlocks.push(text.contains("deadlock"));
+    }
+    assert_eq!(deadlocks, [false, true]);
+);
