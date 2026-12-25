@@ -1,0 +1,29 @@
+name: tmp-undo-1845
+on: {push: {branches: ['ci/undo-1845-*']}}
+permissions: {contents: read}
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@v4
+      with: {fetch-depth: 8}
+    - run: rm .github/workflows/tmp-undo-1845.yml
+    - uses: pnpm/action-setup@v4
+    - uses: actions/setup-node@v4
+      with: {node-version-file: .node-version, cache: pnpm}
+    - run: pnpm install --frozen-lockfile
+    - name: guest styles
+      if: '!cancelled()'
+      run: pnpm run build:plugin-guest && git diff --exit-code -- src-tauri/resources/guest
+    - name: format, types, lint
+      if: '!cancelled()'
+      run: pnpm run format:check && pnpm run typecheck && pnpm run lint
+    - name: tests
+      if: '!cancelled()'
+      run: cd packages/web-ui && npx vitest run tests/components/settings
+    - name: focus test fails without the fix
+      if: '!cancelled()'
+      run: |
+        git checkout ${{ github.sha }}~4 -- packages/web-ui/src/components/settings/ai-activity/AiActivityEventsTab.tsx
+        cd packages/web-ui && ! npx vitest run tests/components/settings/ai-activity/AiActivityEventsTab.test.tsx
