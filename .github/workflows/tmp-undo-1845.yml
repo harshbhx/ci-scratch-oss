@@ -1,0 +1,29 @@
+name: tmp-undo-1845
+on:
+  push:
+    branches: ['ci/undo-1845*']
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  PG_PLUGIN_VERSION: v1.0.0-rc.16
+  SYS_DEPS: libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version-file: .node-version, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - {name: format, if: "!cancelled()", run: pnpm run format:check}
+      - {name: typecheck, if: "!cancelled()", run: pnpm run typecheck}
+      - {name: lint, if: "!cancelled()", run: pnpm run lint}
+      - {name: boundaries, if: "!cancelled()", run: pnpm run web:boundaries}
+      - {name: packaging, if: "!cancelled()", run: pnpm run web:packaging}
+      - {name: docs, if: "!cancelled()", run: pnpm run web:docs}
+      - {name: parity, if: "!cancelled()", run: pnpm run web:manual-parity}
+      - {name: tokens, if: "!cancelled()", run: node scripts/check-theme-tokens.mjs}
+      - {name: contract, if: "!cancelled()", run: pnpm run test:web-contract}
+      - {name: all-tests, if: "!cancelled()", run: "pnpm run test:all"}
