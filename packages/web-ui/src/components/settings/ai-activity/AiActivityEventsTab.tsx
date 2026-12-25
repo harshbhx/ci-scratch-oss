@@ -1,4 +1,4 @@
-import {useMemo, useState} from 'react';
+import {useMemo, useRef, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import {
     ArrowDown,
@@ -57,6 +57,7 @@ export function AiActivityEventsTab() {
     const [filter, setFilter] = useState<AiEventFilter>({});
     const [detail, setDetail] = useState<AiActivityEvent | null>(null);
     const [explainTarget, setExplainTarget] = useState<ExplainTarget | null>(null);
+    const tabRef = useRef<HTMLDivElement>(null);
     const [undoTarget, setUndoTarget] = useState<AiActivityEvent | null>(null);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const {events, loading, refetch} = useAiActivityEvents(filter);
@@ -118,7 +119,7 @@ export function AiActivityEventsTab() {
     };
 
     return (
-        <div className="space-y-4 min-w-0">
+        <div ref={tabRef} tabIndex={-1} className="space-y-4 min-w-0 focus:outline-none">
             <FiltersBar
                 filter={filter}
                 onFilterChange={setFilter}
@@ -174,6 +175,8 @@ export function AiActivityEventsTab() {
                     onClose={() => setUndoTarget(null)}
                     onUndone={(rows) => {
                         setUndoTarget(null);
+                        // The undo button that had focus goes away with the refresh.
+                        requestAnimationFrame(() => tabRef.current?.focus());
                         showAlert(t('aiActivity.undo.done', {rows}), {kind: 'info'});
                     }}
                     onSettled={refetch}
