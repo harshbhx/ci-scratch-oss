@@ -64,7 +64,12 @@ test('lost sql', async ({page, context}) => {
     await win.close({runBeforeUnload: true});
     await page.waitForTimeout(2000);
     await page.bringToFront();
-    await connect(a.id);
+    // A closed browser tab leaves the connection open on the server, so the card
+    // has no Connect button here. Double-clicking it connects as well.
+    await page.getByRole('link', {name: /connections/i}).first().click();
+    await page.locator(`[data-connection-id="${a.id}"]`).dblclick();
+    await expect(page).toHaveURL(/editor/, {timeout: 15_000});
+    console.log('url:', page.url().includes(a.id));
     await page.waitForTimeout(3000);
     console.log('shown in main:', await text(page));
     console.log('saved at the end:', JSON.stringify(await saved()));
