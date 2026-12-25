@@ -10,11 +10,11 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: {variant: [main, fixed]}
+      matrix: {variant: [main]}
     name: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 8}
+        with: {fetch-depth: 20}
       - if: matrix.variant == 'main'
         run: git checkout b91c5d18a -- packages/web-ui/src || (git fetch --depth 1 origin b91c5d18a72 ; false)
       - run: git diff --cached --stat
