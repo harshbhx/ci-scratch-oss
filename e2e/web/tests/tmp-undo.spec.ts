@@ -38,6 +38,7 @@ async function agent(id: string, query: string): Promise<any> {
 
 test('undo an agent write', async ({page}) => {
     test.setTimeout(180_000);
+    page.setDefaultTimeout(30_000);
     await page.setViewportSize({width: 1360, height: 860});
     psql(`DROP TABLE IF EXISTS customers;
         CREATE TABLE customers (id int PRIMARY KEY, name text, country text, email text UNIQUE);
@@ -62,9 +63,12 @@ test('undo an agent write', async ({page}) => {
     };
     const openActivity = async () => {
         await page.locator('a[href$="/mcp"]').first().click();
-        await page.getByRole('button', {name: 'AI Activity', exact: true}).or(page.getByRole('tab', {name: 'AI Activity', exact: true})).first().click();
+        await page.getByRole('button', {name: 'Activity', exact: true}).click();
     };
     const undoButton = page.getByRole('button', {name: 'Undo write', exact: true});
+
+    const popup = page.getByText('Brand-new Discord community!').locator('xpath=ancestor::*[.//button][1]').getByRole('button').first();
+    if (await popup.isVisible()) await popup.click();
 
     await approved("UPDATE customers SET country = 'DE' WHERE country = 'FR'");
     expect(rows()).not.toBe(before);
