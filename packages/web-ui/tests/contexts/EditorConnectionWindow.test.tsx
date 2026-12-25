@@ -106,8 +106,10 @@ const platform = {
     openConnectionRoute: vi.fn(async () => {}),
     closeRoute: vi.fn(async () => {}),
 } as unknown as PlatformCapabilities;
+// What the guard does with a close: run it at once, unless a test holds it back.
+let onGuarded = (run: () => void) => run();
 const guard: TransactionGuardContextType = {
-    guardTabs: (_tabs, run) => run(),
+    guardTabs: (_tabs, run) => onGuarded(run),
     guardConnection: (_id, run) => run(),
 };
 
@@ -191,6 +193,7 @@ beforeEach(() => {
     released = [];
     loadFails = false;
     saveFails = false;
+    onGuarded = (run) => run();
     localStorage.clear();
 });
 
@@ -348,7 +351,7 @@ describe('tabs of a connection used in another window (main window reconnects)',
         const {tabs, closeTab} = main.result.current.editor;
         // The close waits for the transaction guard while the user switches away.
         let proceed = () => {};
-        guard.guardTabs = (_tabs, run) => {
+        onGuarded = (run) => {
             proceed = run;
         };
         await act(async () => closeTab(tabs[1].id));
@@ -356,7 +359,6 @@ describe('tabs of a connection used in another window (main window reconnects)',
             main.result.current.db.switchConnection('B');
         });
         await act(async () => proceed());
-        guard.guardTabs = (_tabs, run) => run();
         await disconnect(main, 'A');
         await connect(main, 'A');
         expect(shown(main)).toEqual([OLD]);
