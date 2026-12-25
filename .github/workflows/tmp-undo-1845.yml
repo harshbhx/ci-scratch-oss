@@ -1,0 +1,108 @@
+name: tmp-undo-1845
+on:
+  push:
+    branches: ['ci/undo-1845*']
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  PG_PLUGIN_VERSION: v1.0.0-rc.16
+  SYS_DEPS: libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lib
+            cmd: cargo test --locked --lib
+          - name: integration
+            cmd: cargo test --locked --test mcp_background_queries
+          - name: no-default-features
+            cmd: cargo check --locked --no-default-features --bin tabularis
+          - name: clippy
+            cmd: cargo clippy --locked --all-targets 2>&1 | tee /tmp/clippy.txt | tail -5; grep -A12 -E "undo|query_call.rs|ai_activity.rs" /tmp/clippy.txt | head -150; grep -q "^error" /tmp/clippy.txt && exit 1 || true
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, key: "${{ matrix.name }}", cache-on-failure: true}
+      - run: ${{ matrix.cmd }}
+        working-directory: src-tauri
+        shell: bash
+  postgres:
+    runs-on: ubuntu-latest
+    strategy: {fail-fast: false, matrix: {pg: [12, 16, 18]}}
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        ports: ["54320:54320"]
+        env: {POSTGRES_PASSWORD: password, POSTGRES_DB: testdb, PGPORT: "54320"}
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, key: pg, cache-on-failure: true}
+      - run: |
+          plugin_dir="$RUNNER_TEMP/xdg/tabularis/plugins/drivers/postgresql"
+          mkdir -p "$plugin_dir"
+          base="https://github.com/TabularisDB/tabularis-postgresql-plugin/releases/download/${PG_PLUGIN_VERSION}"
+          curl -fsSL "$base/default.tabularium" -o "$plugin_dir/.tabularium"
+          curl -fsSL "$base/postgresql-plugin-linux-x64.zip" -o "$RUNNER_TEMP/pg-plugin.zip"
+          unzip -o "$RUNNER_TEMP/pg-plugin.zip" -d "$plugin_dir"
+          chmod +x "$plugin_dir/postgresql-plugin"
+          echo "TABULARIS_TEST_PG_PLUGIN_DIR=$plugin_dir" >> "$GITHUB_ENV"
+      - run: cargo test --locked --test postgres_plugin_write_undo -- --include-ignored --test-threads=1
+        working-directory: src-tauri
+      - if: matrix.pg != 12
+        run: cargo test --locked --test postgres_plugin_dml_preview -- --include-ignored --test-threads=1
+        working-directory: src-tauri
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd src-tauri && cargo fmt -- --check src/ai_undo.rs src/application/write_undo.rs src/application/ai.rs tests/postgres_plugin_write_undo.rs 2>&1 | head -80; rustfmt --edition 2021 --check src/ai_undo.rs src/ai_activity.rs src/application/write_undo.rs src/application/ai.rs src/mcp/query_call.rs tests/postgres_plugin_write_undo.rs
+        shell: bash
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version-file: .node-version, cache: pnpm}
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - run: pnpm install --frozen-lockfile
+      - {name: format, if: "!cancelled()", run: pnpm run format:check}
+      - {name: typecheck, if: "!cancelled()", run: pnpm run typecheck}
+      - {name: lint, if: "!cancelled()", run: pnpm run lint}
+      - {name: boundaries, if: "!cancelled()", run: pnpm run web:boundaries}
+      - {name: packaging, if: "!cancelled()", run: pnpm run web:packaging}
+      - {name: docs, if: "!cancelled()", run: pnpm run web:docs}
+      - {name: parity, if: "!cancelled()", run: pnpm run web:manual-parity}
+      - {name: tokens, if: "!cancelled()", run: node scripts/check-theme-tokens.mjs}
+      - {name: contract, if: "!cancelled()", run: pnpm run test:web-contract}
+      - {name: all-tests, if: "!cancelled()", run: "pnpm run test:all"}
+  each-commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 20}
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS
+      - run: |
+          for c in $(git rev-list --reverse HEAD~8..HEAD~1); do
+            git checkout -q -f "$c"; mkdir -p packages/web-ui/dist
+            echo "== $(git log -1 --format='%h %s')"
+            (cd src-tauri && cargo check --locked --all-targets 2>&1 | grep -vE "Compiling|Checking|Download" | tail -40; exit ${PIPESTATUS[0]})
+          done
