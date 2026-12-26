@@ -6,8 +6,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-      with: {fetch-depth: 6}
-    - run: git rm -q -r .github/workflows
+      with: {fetch-depth: 8}
     - uses: pnpm/action-setup@v4
     - uses: actions/setup-node@v4
       with: {node-version-file: .node-version, cache: pnpm}
@@ -16,6 +15,6 @@ jobs:
     - run: pnpm test
     - run: pnpm run build
     - name: first commit alone
-      run: git stash -q; git checkout -q HEAD~2; cd packages/web-ui && npx vitest run dateInput DateInput
+      run: git checkout -q HEAD~3; cd packages/web-ui && npx vitest run dateInput DateInput
     - name: tests fail without the fix
-      run: git checkout -q HEAD@{1}; git checkout -q HEAD~3 -- packages/web-ui/src; cd packages/web-ui && ! npx vitest run dateInput DateInput
+      run: git checkout -q "$GITHUB_SHA"; git checkout -q HEAD~4 -- packages/web-ui/src; cd packages/web-ui && ! npx vitest run dateInput DateInput
