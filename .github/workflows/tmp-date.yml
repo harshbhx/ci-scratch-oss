@@ -1,0 +1,16 @@
+name: tmp-date
+on: {push: {branches: ['ci/date-final-*']}}
+permissions: {contents: read}
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with: {fetch-depth: 8}
+    - uses: pnpm/action-setup@v4
+    - uses: actions/setup-node@v4
+      with: {node-version-file: .node-version, cache: pnpm}
+    - run: pnpm install --frozen-lockfile
+    - run: pnpm run format:check && pnpm run typecheck && pnpm run lint
+    - run: pnpm test
+    - run: pnpm run build
