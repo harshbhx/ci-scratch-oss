@@ -34,8 +34,8 @@ jobs:
       - name: Build probe
         working-directory: src/src-tauri
         run: |
-          cargo test --test probe_2142 --no-run 2>&1 | tee build.log
-          cp "$(grep -o 'target/debug/deps/probe_2142-[0-9a-f]*' build.log | head -1)" ../../probe-bin
+          CARGO_TERM_COLOR=never cargo test --test probe_2142 --no-run 2>&1 | tee build.log
+          cp "$(sed -n 's/.*Executable tests\/probe_2142.rs (\(.*\)).*/\1/p' build.log)" ../../probe-bin
       - name: Start server
         env: {SERVER: '${{ matrix.server }}'}
         run: |
