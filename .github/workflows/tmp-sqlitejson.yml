@@ -1,0 +1,30 @@
+name: tmp-sqlitejson
+on:
+  push:
+    branches: [ci/sqlitejson-2712]
+permissions: {contents: read}
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  SYS_DEPS: libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [with-fix, red-without-fix]
+    name: ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 3}
+      - if: matrix.run == 'red-without-fix'
+        run: git show HEAD~2:src-tauri/src/drivers/sqlite/mod.rs > src-tauri/src/drivers/sqlite/mod.rs
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, shared-key: sqlitejson, cache-on-failure: true}
+      - run: cargo test --locked --lib
+        working-directory: src-tauri
+      - if: matrix.run == 'with-fix'
+        run: rustup component add rustfmt clippy && rustfmt --edition 2021 --check src/drivers/sqlite/mod.rs src/drivers/sqlite/tests.rs && cargo clippy --locked --lib --tests
+        working-directory: src-tauri
