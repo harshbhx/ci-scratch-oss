@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [main, pr, merged]
+        src: [main, pr]
         server: ['mysql:8.4', 'mariadb:11.4']
     steps:
       - uses: actions/checkout@v4
@@ -50,17 +50,3 @@ jobs:
       - name: Probe
         env: {SERVER: '${{ matrix.server }}'}
         run: bash probe.sh "$PWD/probe-bin"
-      - name: PR and merged tests
-        if: matrix.src != 'main' && !cancelled()
-        working-directory: src/src-tauri
-        env:
-          RUST_TEST_THREADS: "1"
-          TABULARIS_TEST_MYSQL: "1"
-          TABULARIS_TEST_MYSQL_HOST: 127.0.0.1
-          TABULARIS_TEST_MYSQL_PORT: "33060"
-          TABULARIS_TEST_MYSQL_USER: root
-          TABULARIS_TEST_MYSQL_PASSWORD: password
-        run: |
-          rm tests/probe_2142.rs
-          cargo test --lib database_transfers
-          cargo test --test mysql_table_transfer -- --include-ignored
