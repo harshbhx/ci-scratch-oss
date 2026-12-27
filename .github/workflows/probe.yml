@@ -1,0 +1,66 @@
+name: probe-2142
+on:
+  push:
+    branches: [r2142/harness]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        src: [main, pr, merged]
+        server: ['mysql:8.4', 'mariadb:11.4']
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {ref: 'r2142/${{ matrix.src }}', path: src, persist-credentials: false}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/src-tauri/target
+          key: probe-${{ matrix.src }}-${{ hashFiles('src/src-tauri/Cargo.lock') }}
+          restore-keys: probe-
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          mkdir -p src/packages/web-ui/dist
+          cp probe_2142.rs src/src-tauri/tests/
+      - name: Build probe
+        working-directory: src/src-tauri
+        run: |
+          cargo test --test probe_2142 --no-run 2>&1 | tee build.log
+          cp "$(grep -o 'target/debug/deps/probe_2142-[0-9a-f]*' build.log | head -1)" ../../probe-bin
+      - name: Start server
+        env: {SERVER: '${{ matrix.server }}'}
+        run: |
+          tls="$RUNNER_TEMP/tls"; mkdir -p "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem"
+          chmod 644 "$tls"/*.pem
+          if [[ $SERVER == mariadb* ]]; then CLI=mariadb; else CLI=mysql; fi
+          docker run -d --name db -p 33060:3306 -e MYSQL_ROOT_PASSWORD=password -e MARIADB_ROOT_PASSWORD=password -e MYSQL_DATABASE=testdb \
+            -v "$tls:/etc/mysql/tls:ro" $SERVER --ssl-cert=/etc/mysql/tls/cert.pem --ssl-key=/etc/mysql/tls/key.pem
+          for i in $(seq 1 60); do docker exec db $CLI -h127.0.0.1 -uroot -ppassword -e 'SELECT 1' >/dev/null 2>&1 && exit 0; sleep 2; done
+          docker logs db; exit 1
+      - name: Probe
+        env: {SERVER: '${{ matrix.server }}'}
+        run: bash probe.sh "$PWD/probe-bin"
+      - name: PR and merged tests
+        if: matrix.src != 'main' && !cancelled()
+        working-directory: src/src-tauri
+        env:
+          RUST_TEST_THREADS: "1"
+          TABULARIS_TEST_MYSQL: "1"
+          TABULARIS_TEST_MYSQL_HOST: 127.0.0.1
+          TABULARIS_TEST_MYSQL_PORT: "33060"
+          TABULARIS_TEST_MYSQL_USER: root
+          TABULARIS_TEST_MYSQL_PASSWORD: password
+        run: |
+          rm tests/probe_2142.rs
+          cargo test --lib database_transfers
+          cargo test --test mysql_table_transfer -- --include-ignored
