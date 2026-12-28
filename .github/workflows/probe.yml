@@ -1,0 +1,69 @@
+name: probe-dump-generated
+on:
+  push:
+    branches: ['ci/dump-generated']
+jobs:
+  db:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mysql:8.4', 'mysql:5.7-debian', 'mariadb:11.4']
+    env:
+      PROBE_IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, shared-key: db }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: mkdir -p packages/web-ui/dist
+      - name: Start server with TLS
+        run: |
+          tls="$RUNNER_TEMP/tls"; mkdir -p "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem"
+          chmod 644 "$tls"/*.pem
+          docker run -d --name db -p 33060:3306 -e MYSQL_ROOT_PASSWORD=password -e MARIADB_ROOT_PASSWORD=password \
+            -v "$tls:/etc/mysql/tls:ro" ${{ matrix.image }} --ssl-ca=/etc/mysql/tls/cert.pem --ssl-cert=/etc/mysql/tls/cert.pem --ssl-key=/etc/mysql/tls/key.pem
+          cli=mysql; case "${{ matrix.image }}" in mariadb*) cli=mariadb;; esac
+          for _ in $(seq 1 60); do
+            docker exec db $cli -h127.0.0.1 -uroot -ppassword -e 'SELECT VERSION()' && exit 0
+            sleep 2
+          done
+          docker logs db; exit 1
+      - name: Probe
+        working-directory: src-tauri
+        run: |
+          export PROBE_OUT="$RUNNER_TEMP/out"; mkdir -p "$PROBE_OUT"
+          cargo test --test zz_probe_generated mysql_generated -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dumps-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/out
+  others:
+    name: sqlite and postgres
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, shared-key: db }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: mkdir -p packages/web-ui/dist
+      - name: SQLite probe
+        working-directory: src-tauri
+        run: cargo test --test zz_probe_generated sqlite_generated -- --ignored --nocapture
+      - name: PostgreSQL probe
+        if: always()
+        working-directory: src-tauri
+        run: |
+          docker run -d --name pg -p 54320:5432 -e POSTGRES_PASSWORD=password -e POSTGRES_DB=testdb postgres:16
+          for _ in $(seq 1 60); do docker exec pg pg_isready -h 127.0.0.1 -U postgres -d testdb && break; sleep 2; done
+          dir="$RUNNER_TEMP/plugin"; mkdir -p "$dir"
+          base="https://github.com/TabularisDB/tabularis-postgresql-plugin/releases/download/v1.0.0-rc.18"
+          curl -fsSL "$base/default.tabularium" -o "$dir/.tabularium"
+          curl -fsSL "$base/postgresql-plugin-linux-x64.zip" -o "$RUNNER_TEMP/pg.zip"
+          unzip -o "$RUNNER_TEMP/pg.zip" -d "$dir"; chmod +x "$dir/postgresql-plugin"
+          PROBE_PG_PLUGIN="$dir" cargo test --test zz_probe_generated postgres_generated -- --ignored --nocapture
