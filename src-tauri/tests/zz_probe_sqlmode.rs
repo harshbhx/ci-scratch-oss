@@ -236,7 +236,7 @@ async fn probe_global_modes() {
             execute(&mut c, &format!("DROP DATABASE IF EXISTS {d}")).await;
             execute(&mut c, &format!("CREATE DATABASE {d}")).await;
         }
-        execute(&mut c, &format!("CREATE TABLE {a}.t (id int PRIMARY KEY, note varchar(100) DEFAULT 'it''s', g varchar(120) GENERATED ALWAYS AS (concat(note,'|x')) STORED, n int CHECK (n = 1 OR n = 2), `count` int)")).await;
+        execute(&mut c, &format!("CREATE TABLE {a}.t (id int PRIMARY KEY, note varchar(100) DEFAULT 'it''s', g varchar(120) DEFAULT 'x||y', n int CHECK (n = 1 OR n = 2), `count` int)")).await;
         execute(&mut c, &format!("INSERT INTO {a}.t (id,note,n,`count`) VALUES (1, CONCAT('a',CHAR(39),'b',CHAR(34),'c',CHAR(92),'d',CHAR(10),'e||f'), 1, 2)")).await;
         let mut params = env_params(&a, "required");
         params.pipes_as_concat = pipes;
