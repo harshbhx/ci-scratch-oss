@@ -1,0 +1,36 @@
+name: review-2127
+on:
+  push:
+    branches: [ci/review-2127]
+permissions: {contents: read}
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8
+        env: {MYSQL_ROOT_PASSWORD: root, MYSQL_DATABASE: t}
+        ports: ['3306:3306']
+        options: --health-cmd "mysqladmin ping -uroot -proot -h127.0.0.1" --health-interval 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, fetch-depth: 3}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: pnpm install --frozen-lockfile
+      - run: bash review2127/mysql.sh
+      - name: variants
+        run: |
+          U=packages/web-ui/src/utils
+          T=packages/web-ui/tests
+          python3 review2127/variants.py
+          probe() { NO_COLOR=1 pnpm run test --run $T/utils/zzprobe 2>&1 | grep -E "PROBE|Tests |Error" || true; }
+          suite() { NO_COLOR=1 pnpm run test --run $T/utils/resultForeignKeys $T/utils/columnEditability $T/hooks/useResultForeignKeys $T/hooks/useJoinEditModel $T/components/ui/DataGrid 2>&1 | grep -E "✗|×|FAIL|Test Files|Tests " | head -30 || true; }
+          echo "=== head"; probe; suite
+          git show e55da3d17:$U/resultForeignKeys.ts > $U/resultForeignKeys.ts
+          echo "=== base source, PR tests"; probe; suite
+          cp review2127/mutA.ts $U/resultForeignKeys.ts; echo "=== revert isPlainSelect only"; suite
+          cp review2127/mutB.ts $U/resultForeignKeys.ts; echo "=== revert noalias check only"; suite
+          cp review2127/resultForeignKeys.ts review2127/columnEditability.ts $U/; echo "=== variant"; probe; suite
