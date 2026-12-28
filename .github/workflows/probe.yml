@@ -46,7 +46,7 @@ jobs:
       - name: Red run and probe without the fix
         working-directory: src-tauri
         run: |
-          git checkout aecf89e254 -- src/application/database_transfers.rs
+          git checkout aecf89e2586423393a9a209d06df23c23aa52f7a -- src/application/database_transfers.rs
           echo "=== RED as written"
           cargo test --test mysql_table_transfer sql_file_runs -- --include-ignored && { echo "UNEXPECTED PASS"; exit 1; }
           echo "=== BASE probe"
