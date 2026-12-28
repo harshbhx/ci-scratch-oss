@@ -47,7 +47,9 @@ async fn probe() {
         driver: "mysql".into(), host: Some("127.0.0.1".into()), port: Some(33060),
         username: Some("root".into()), password: Some("password".into()),
         database: DatabaseSelection::Single(target.clone()),
-        ssl_mode: Some("required".into()), ..Default::default()
+        ssl_mode: Some("required".into()),
+        pipes_as_concat: std::env::var("PROBE_NO_PIPES").ok().map(|_| false),
+        ..Default::default()
     };
     tabularis_lib::drivers::registry::register_driver(mysql::MysqlDriver::new()).await;
     let temp = tempfile::tempdir().unwrap();

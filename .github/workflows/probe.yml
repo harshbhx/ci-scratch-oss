@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [main, pr]
+        src: [main]
         server: ['mysql:8.4', 'mariadb:11.4']
     steps:
       - uses: actions/checkout@v4

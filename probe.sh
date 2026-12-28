@@ -19,21 +19,14 @@ q -e 'SELECT VERSION()'
 q -e 'SET GLOBAL log_bin_trust_function_creators=1' || true
 
 
-echo; echo "=================== CASE sqlmode"
+echo "=================== CASE sqlmode"
+q -N -e "SELECT 'server sql_mode', @@GLOBAL.sql_mode"
 printf "DELIMITER //\nCREATE PROCEDURE p(IN n INT)\nBEGIN\n  IF n = 1 || n = 2 THEN SELECT 'yes' AS r; ELSE SELECT 'no' AS r; END IF;\nEND//\nDELIMITER ;\n" > pipes.sql
-printf "CREATE VIEW v AS SELECT 1 || 0 AS r;\n" > view.sql
-for f in pipes view; do
+for opt in default off; do
+  echo "--- PIPES_AS_CONCAT connection option: $opt"
   fresh a; fresh b
-  tab $f.sql a | cut -c1-200; q b < $f.sql && echo "CLIENT: OK $f"
-  for db in a b; do
-    if [[ $f == pipes ]]; then echo "$f db=$db CALL p(1) -> $(q -N $db -e 'CALL p(1)' 2>&1)"; else echo "$f db=$db SELECT v -> $(q -N $db -e 'SELECT r FROM v' 2>&1)"; fi
-  done
+  if [[ $opt == off ]]; then PROBE_NO_PIPES=1 tab pipes.sql a; else tab pipes.sql a; fi
+  q b < pipes.sql && echo "CLIENT: OK"
+  for db in a b; do echo "db=$db CALL p(1) -> $(q -N $db -e 'CALL p(1)' 2>&1)"; done
   q -N -e "SELECT ROUTINE_SCHEMA, SQL_MODE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA IN ('a','b')"
 done
-
-echo; echo "=================== CASE databases with the client"
-fresh shop; q shop -e "CREATE TABLE cat (id int primary key)"
-dmp --databases shop > dbs.sql
-q shop -e "INSERT INTO cat VALUES (99)"; fresh other
-q other < dbs.sql && echo "CLIENT: OK"
-echo "client: tables in other $(q -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='other'"), row 99 $(q -N -e 'SELECT COUNT(*) FROM shop.cat WHERE id=99')"
