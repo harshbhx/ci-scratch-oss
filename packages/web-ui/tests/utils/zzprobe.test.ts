@@ -1,6 +1,6 @@
 import {it} from 'vitest';
 import {followableSources} from '@/utils/resultForeignKeys';
-import {isSelectStatement} from '@/utils/columnEditability';
+import {buildJoinEditModel, getSourceTableKey, isSelectStatement} from '@/utils/columnEditability';
 import {extractTableName, splitQueries} from '@/utils/sql';
 import {resolveSqlSyntax} from '@/utils/sqlSyntax';
 
@@ -48,4 +48,47 @@ it('probe', () => {
     process.stdout.write(`PROBE | split | ${JSON.stringify(splitQueries(q, mysql))}\n`);
     process.stdout.write(`PROBE | extractTableName | ${extractTableName(q, 'shop')}\n`);
     process.stdout.write(`PROBE | isSelectStatement | ${isSelectStatement('# c\nSELECT 1')}\n`);
+});
+
+it('probe extra', () => {
+    for (const sql of [
+        '# no union here\nSELECT o.user_id FROM orders o',
+        '-- no union here\nSELECT o.user_id FROM orders o',
+        '-- orders table\nSELECT o.user_id FROM orders o',
+        '# /*\nSELECT o.user_id FROM orders o',
+    ]) {
+        const got = followableSources(sql, [O], 'shop', mysql);
+        const state = got === undefined ? 'OFF' : got[0] ? 'LINK' : 'null';
+        process.stdout.write(`PROBE2 | ${state} | ${JSON.stringify(sql)}\n`);
+    }
+    const col = (name: string, is_pk = false) => ({
+        name,
+        data_type: 'int',
+        is_pk,
+        is_nullable: !is_pk,
+        is_auto_increment: false,
+    });
+    const src = (table: string, column: string, table_alias: string) => ({
+        schema: 'shop',
+        table,
+        column,
+        table_alias,
+    });
+    const sources = [src('orders', 'id', 'o'), src('orders', 'total', 'o'), src('users', 'id', 'u'), src('users', 'name', 'u')];
+    const tables = new Map([
+        [getSourceTableKey(sources[0]), {columns: [col('id', true), col('total')]}],
+        [getSourceTableKey(sources[2]), {columns: [col('id', true), col('name')]}],
+    ]);
+    const join = 'SELECT o.id, o.total, u.id, u.name FROM orders o JOIN users u ON u.id = o.id';
+    for (const sql of [join, `# c\n${join}`]) {
+        const model = buildJoinEditModel({
+            columns: ['id', 'total', 'uid', 'name'],
+            sources,
+            sql,
+            tables,
+            viewNames: new Set(),
+            contextSchemas: ['shop'],
+        });
+        process.stdout.write(`PROBE2 | join ${JSON.stringify(sql.slice(0, 8))} | ${model ? JSON.stringify(model.columns ?? model) : 'null'}\n`);
+    }
 });
