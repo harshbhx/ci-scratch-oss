@@ -324,6 +324,7 @@ async fn postgres_generated() {
     )
     .await
     .expect("bootstrap");
+    println!("PROBE pg source column before: {}", q("testdb", "SELECT is_generated || ' ' || coalesce(generation_expression, '-') FROM information_schema.columns WHERE table_schema = 'g' AND column_name = 'total'"));
     let file = temp.path().join("dump.sql");
     dump(&rt, "pg", &file, Some("g")).await;
 
@@ -340,8 +341,12 @@ async fn postgres_generated() {
     let (ok, _, err) = psql("native", &[], Some(&native_file));
     println!("PROBE pg native-control ok={ok} err={err} rows={}", q("native", "SELECT count(*) FROM g.items"));
 
-    let result = restore(&rt, "pg", &file, Some("g")).await;
+    let result = restore(&rt, "pg", &file, None).await;
     println!("PROBE pg app-import (over source): {result:?}");
+    println!("PROBE pg source column after app-import: {}", q("testdb", "SELECT is_generated || ' ' || coalesce(generation_expression, '-') FROM information_schema.columns WHERE table_schema = 'g' AND column_name = 'total'"));
+    for database in ["cli", "native"] {
+        println!("PROBE pg column in {database}: {}", q(database, "SELECT is_generated || ' ' || coalesce(generation_expression, '-') FROM information_schema.columns WHERE table_schema = 'g' AND column_name = 'total'"));
+    }
     println!("PROBE pg source rows after: {}", q("testdb", "SELECT count(*) FROM g.items"));
     tabularis_lib::drivers::registry::shutdown_external_drivers().await;
 }
