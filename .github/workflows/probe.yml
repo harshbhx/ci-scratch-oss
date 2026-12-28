@@ -1,0 +1,102 @@
+name: probe-2146
+on:
+  push:
+    branches: ['ci/2146-sql-mode']
+env:
+  RUST_TEST_THREADS: "1"
+  TABULARIS_TEST_MYSQL: "1"
+  TABULARIS_TEST_MYSQL_HOST: 127.0.0.1
+  TABULARIS_TEST_MYSQL_PORT: "33060"
+  TABULARIS_TEST_MYSQL_USER: root
+  TABULARIS_TEST_MYSQL_PASSWORD: password
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: 'rustfmt, clippy' }
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, shared-key: lint }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: mkdir -p packages/web-ui/dist
+      - working-directory: src-tauri
+        run: cargo fmt --check || true; rustfmt --edition 2021 --check src/application/database_transfers.rs src/drivers/mysql/helpers.rs src/drivers/mysql/mod.rs tests/mysql_table_transfer.rs
+      - working-directory: src-tauri
+        run: cargo clippy --all-targets 2>&1 | tee /tmp/clippy.txt; grep -n -E -A8 'database_transfers\.rs|drivers/mysql/(mod|helpers|tests)\.rs|tests/mysql_table_transfer' /tmp/clippy.txt || true
+      - working-directory: src-tauri
+        run: cargo test
+  db:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mysql:8.4', 'mysql:5.7-debian', 'mariadb:11.4']
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 3 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, shared-key: db }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: mkdir -p packages/web-ui/dist
+      - name: Start server with TLS
+        run: |
+          tls="$RUNNER_TEMP/tls"; mkdir -p "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" -keyout "$tls/key.pem" -out "$tls/cert.pem"
+          chmod 644 "$tls"/*.pem
+          docker run -d --name db -p 33060:3306 -e MYSQL_ROOT_PASSWORD=password -e MARIADB_ROOT_PASSWORD=password \
+            -v "$tls:/etc/mysql/tls:ro" ${{ matrix.image }} --ssl-ca=/etc/mysql/tls/cert.pem --ssl-cert=/etc/mysql/tls/cert.pem --ssl-key=/etc/mysql/tls/key.pem
+          cli=mysql; case "${{ matrix.image }}" in mariadb*) cli=mariadb;; esac
+          for _ in $(seq 1 60); do
+            docker exec db $cli -h127.0.0.1 -uroot -ppassword -e 'SELECT VERSION()' && exit 0
+            sleep 2
+          done
+          docker logs db; exit 1
+      - name: Table transfer and related tests, with the fix
+        working-directory: src-tauri
+        run: cargo test --test mysql_table_transfer --test mysql_routines --test mysql_views -- --include-ignored
+      - name: Probe with the fix
+        working-directory: src-tauri
+        run: cargo test --test zz_probe_sqlmode probe_global_modes -- --ignored --nocapture | grep -E 'PROBE|test result|panicked'
+      - name: Red run and probe without the fix
+        working-directory: src-tauri
+        run: |
+          git checkout HEAD~2 -- src/application/database_transfers.rs
+          echo "=== RED as written"
+          cargo test --test mysql_table_transfer sql_file_runs -- --include-ignored && { echo "UNEXPECTED PASS"; exit 1; }
+          echo "=== BASE probe"
+          cargo test --test zz_probe_sqlmode probe_global_modes -- --ignored --nocapture | grep -E 'PROBE|test result|panicked'
+          echo "=== RED without the table line"
+          sed -i '/CREATE TABLE count (id int);/d' tests/mysql_table_transfer.rs
+          cargo test --test mysql_table_transfer sql_file_runs -- --include-ignored && { echo "UNEXPECTED PASS"; exit 1; }
+          true
+  vitess:
+    runs-on: ubuntu-24.04
+    env:
+      TABULARIS_TEST_MYSQL_PORT: "33577"
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 3 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, shared-key: db }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: mkdir -p packages/web-ui/dist
+      - run: |
+          docker run -d --name vt -p 33577:33577 -e PORT=33574 -e KEYSPACES=test -e NUM_SHARDS=1 -e MYSQL_BIND_HOST=0.0.0.0 -e MYSQL_MAX_CONNECTIONS=1000 vitess/vttestserver:mysql80
+          for _ in $(seq 1 90); do
+            mysql -h127.0.0.1 -P33577 -uroot --ssl-mode=DISABLED -e 'show tables from test' && exit 0
+            sleep 2
+          done
+          docker logs vt; exit 1
+      - name: With the fix
+        working-directory: src-tauri
+        env: { TABULARIS_TEST_MYSQL_PASSWORD: '' }
+        run: cargo test --test zz_probe_sqlmode probe_vitess -- --ignored --nocapture | grep -E 'PROBE|test result|panicked'
+      - name: Without the fix
+        working-directory: src-tauri
+        env: { TABULARIS_TEST_MYSQL_PASSWORD: '' }
+        run: |
+          git checkout HEAD~2 -- src/application/database_transfers.rs
+          cargo test --test zz_probe_sqlmode probe_vitess -- --ignored --nocapture | grep -E 'PROBE|test result|panicked'
