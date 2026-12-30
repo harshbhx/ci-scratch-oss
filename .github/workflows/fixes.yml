@@ -1,0 +1,79 @@
+name: fixes-3012
+on:
+  push:
+    branches: [ci/fixes-3012]
+permissions:
+  contents: read
+jobs:
+  pictopy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: harshbhx/PictoPy
+          ref: fix/1968-ai-model-download
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r backend/requirements.txt -r backend/requirements-lint.txt
+      - name: New test WITHOUT the fix (must fail)
+        working-directory: backend
+        run: |
+          git show HEAD~1:backend/app/routes/folders.py > app/routes/folders.py
+          if pytest tests/test_folders.py -k TestAITaggingModelDownload -v > /tmp/before.log 2>&1; then cat /tmp/before.log; echo "unexpected pass"; exit 1; fi
+          cat /tmp/before.log
+          grep -q "assert 1 == 0" /tmp/before.log
+          git checkout -- app/routes/folders.py
+      - name: New test WITH the fix
+        working-directory: backend
+        run: pytest tests/test_folders.py -k TestAITaggingModelDownload -v
+      - name: Full backend suite
+        working-directory: backend
+        run: pytest -q
+      - name: Lint, format, types
+        run: |
+          files=$(git diff --name-only HEAD~1)
+          SKIP=mypy-backend,mypy-sync-microservice pre-commit run --config .pre-commit-config.yaml --files $files
+          mypy --config-file backend/pyproject.toml $files
+  nest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: harshbhx/Nest
+          ref: fix/6434-parse-tags-empty-tag
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        working-directory: backend
+        run: |
+          pip install --only-binary :all: --require-hashes -r requirements/build.txt
+          poetry install --no-root --only main --only test --only video
+      - name: New cases WITHOUT the fix (must fail)
+        working-directory: backend
+        run: |
+          git show HEAD~1:backend/src/apps/owasp/models/common.py > src/apps/owasp/models/common.py
+          set -a && source .env.unit-tests && set +a
+          if poetry run pytest tests/unit/apps/owasp/models/common_test.py -k test_parse_tags --no-cov -n0 > /tmp/before.log 2>&1; then cat /tmp/before.log; echo "unexpected pass"; exit 1; fi
+          cat /tmp/before.log
+          grep -q "2 failed, 6 passed" /tmp/before.log
+          git checkout -- src/apps/owasp/models/common.py
+      - name: Cases WITH the fix, whole file
+        working-directory: backend
+        run: |
+          set -a && source .env.unit-tests && set +a
+          poetry run pytest tests/unit/apps/owasp/models/common_test.py -k test_parse_tags --no-cov -n0 -v
+          poetry run pytest tests/unit/apps/owasp/models/common_test.py --no-cov -n0 -q
+      - name: Full backend suite with coverage
+        working-directory: backend
+        run: |
+          set -a && source .env.unit-tests && set +a
+          poetry run pytest tests/unit -q
+      - name: Lint and format
+        run: |
+          pip install ruff==0.17.6
+          ruff check --config ruff.toml $(git diff --name-only HEAD~1)
+          ruff format --check --config ruff.toml $(git diff --name-only HEAD~1)
