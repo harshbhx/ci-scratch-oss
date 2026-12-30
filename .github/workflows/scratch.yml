@@ -52,3 +52,62 @@ jobs:
             app-out
             e2e/web/.runtime/test-results
           include-hidden-files: true
+
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      TABULARIS_TEST_MYSQL: '1'
+      TABULARIS_TEST_MYSQL_PORT: '43306'
+      TABULARIS_TEST_MYSQL_PASSWORD: tabularis-e2e
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: tabularis-e2e
+        ports: ['43306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -ptabularis-e2e"
+          --health-interval 2s --health-timeout 3s --health-retries 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: emptycols-test
+          cache-on-failure: true
+      - run: mkdir -p packages/web-ui/dist
+      - name: New tests with the fix
+        working-directory: src-tauri
+        run: cargo test --lib empty_result -- --include-ignored
+      - name: New tests without the fix (must fail)
+        working-directory: src-tauri
+        run: |
+          base=$(git log --format=%H --grep='^ci: ' --reverse | head -1)^
+          git checkout "$base" -- src/drivers/common.rs src/drivers/common/query.rs src/drivers/sqlite/mod.rs src/drivers/mysql/mod.rs
+          if cargo test --lib empty_result -- --include-ignored > red.log 2>&1; then cat red.log; echo "passed without the fix"; exit 1; fi
+          grep -E "^test |panicked|left:|right:|test result" red.log
+          git checkout HEAD -- src
+      - name: Full test suite
+        working-directory: src-tauri
+        run: cargo test
+      - name: Server-only build
+        working-directory: src-tauri
+        run: cargo check --locked --no-default-features --bin tabularis
+      - name: Existing live MySQL tests
+        working-directory: src-tauri
+        run: cargo test --lib live_mysql -- --ignored --test-threads=1
+        continue-on-error: true
+      - name: Clippy on touched files
+        working-directory: src-tauri
+        run: |
+          cargo clippy --all-targets --message-format=short > clippy.log 2>&1 || true
+          tail -3 clippy.log
+          grep -E "drivers/(common(\.rs|/query\.rs)|sqlite/(mod|tests)\.rs|mysql/(mod|tests)\.rs)" clippy.log || true
