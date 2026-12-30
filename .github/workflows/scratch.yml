@@ -90,7 +90,7 @@ jobs:
       - name: New tests without the fix (must fail)
         working-directory: src-tauri
         run: |
-          base=$(git log --format=%H --grep='^ci: ' --reverse | head -1)^
+          base=cc8826c93f0b4ccb9351ff954fc5f46d892c75f0
           git checkout "$base" -- src/drivers/common.rs src/drivers/common/query.rs src/drivers/sqlite/mod.rs src/drivers/mysql/mod.rs
           if cargo test --lib empty_result -- --include-ignored > red.log 2>&1; then cat red.log; echo "passed without the fix"; exit 1; fi
           grep -E "^test |panicked|left:|right:|test result" red.log
