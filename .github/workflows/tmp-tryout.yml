@@ -57,7 +57,7 @@ jobs:
       - run: |
           mkdir -p /tmp/tryout/shots
           cp e2e/web/tryout/*.ts e2e/web/tests/
-          TABULARIS_E2E_BINARY=$PWD/prebuilt/tabularis pnpm exec playwright test --config e2e/web/playwright.config.ts --project=chromium --retries=0 --reporter=line tryout
+          TABULARIS_E2E_BINARY=$PWD/prebuilt/tabularis pnpm exec playwright test --config e2e/web/playwright.config.ts --project=chromium --retries=0 --reporter=line tryout2
       - if: always()
         uses: actions/upload-artifact@v4
         with:

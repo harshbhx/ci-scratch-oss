@@ -158,7 +158,7 @@ export async function apply(ctx: Ctx, waitMs = 4000) {
     await page.getByRole('dialog').getByRole('button', {name: 'Open in console'}).click();
     await expect(page.getByRole('heading', {name: 'Script for the target'})).toHaveCount(0, {timeout: 30_000});
     await page.waitForTimeout(2500);
-    await page.locator('.monaco-editor:visible .view-lines').first().click();
+    await page.locator('.monaco-editor:visible').first().click({position: {x: 300, y: 12}});
     await page.keyboard.press('ControlOrMeta+Shift+Enter');
     await page.waitForTimeout(waitMs);
     await ctx.shot('after-run-all');
