@@ -1,0 +1,54 @@
+name: emptycols-app
+on:
+  push:
+    branches: ['ci/emptycols-repro', 'ci/emptycols-fixed']
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      NO_COLOR: '1'
+      TABULARIS_E2E_MANAGED_DATABASES: '1'
+      TABULARIS_E2E_SKIP_BUILD: '1'
+      OUT: ${{ github.workspace }}/app-out
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: tabularis-e2e
+          MYSQL_DATABASE: tabularis_e2e
+        ports: ['43306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -ptabularis-e2e"
+          --health-interval 2s --health-timeout 3s --health-retries 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: emptycols
+          cache-on-failure: true
+      - run: pnpm --filter @tabularis/web-ui build
+      - run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+      - run: TABULARIS_E2E_BINARY="$PWD/src-tauri/target/debug/tabularis" bash e2e/web/run.sh --project=chromium --retries=0 e2e/web/tests/tmp-emptycols.spec.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app
+          path: |
+            app-out
+            e2e/web/.runtime/test-results
+          include-hidden-files: true
