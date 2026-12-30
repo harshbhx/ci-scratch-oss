@@ -1950,7 +1950,7 @@ async fn probe_mysql_self_reference() {
             ("remove-subtree", "(1,NULL,'root')", "(1,NULL,'root'),(2,1,'a'),(3,2,'b')"),
             ("move-under-new", "(1,NULL,'root'),(2,3,'a'),(3,1,'new')", "(1,NULL,'root'),(2,1,'a')"),
             ("move-away-then-delete", "(1,NULL,'root'),(3,1,'a')", "(1,NULL,'root'),(2,1,'old'),(3,2,'a')"),
-            ("new-child-has-lower-id", "(1,2,'child'),(2,NULL,'parent')", "(9,NULL,'x')"),
+            ("new-child-has-lower-id", "(1,2,'child'),(2,NULL,'parent'),(9,NULL,'x')", "(9,NULL,'x')"),
         ];
         for (number, (name, source, target)) in cases.into_iter().enumerate() {
             let table = format!("node{number}");
