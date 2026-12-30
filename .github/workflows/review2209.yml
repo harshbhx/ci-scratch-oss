@@ -1,0 +1,28 @@
+name: review-2209
+on:
+  push:
+    branches: [ci/review-2209]
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      mysql:
+        image: mysql:8.4
+        ports: ['33060:3306']
+        env: {MYSQL_ROOT_PASSWORD: password, MYSQL_DATABASE: testdb}
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent" --health-interval 10s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          mkdir -p packages/web-ui/dist
+      - working-directory: src-tauri
+        run: cargo test --test zz_probe_empty -- --nocapture probe_
