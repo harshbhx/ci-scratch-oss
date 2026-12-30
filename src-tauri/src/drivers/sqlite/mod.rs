@@ -740,6 +740,25 @@ pub async fn get_table_ddl(params: &ConnectionParams, table_name: &str) -> Resul
     Ok(ddl)
 }
 
+/// The column names of a statement, without running it. Empty when it has no
+/// result set or cannot be prepared: the query itself has already succeeded.
+async fn column_names_without_rows(conn: &mut sqlx::SqliteConnection, query: &str) -> Vec<String> {
+    use sqlx::{Connection, Executor, Statement};
+
+    // A cached statement keeps the columns it had before a schema change.
+    if conn.clear_cached_statements().await.is_err() {
+        return Vec::new();
+    }
+    match conn.prepare(query).await {
+        Ok(statement) => statement
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Executes one statement against an already-acquired SQLite connection.
 /// Shared between `execute_query` and `execute_batch` so the latter can
 /// keep a single connection open for transaction (`BEGIN`/`COMMIT`) and
@@ -883,6 +902,12 @@ async fn exec_on_sqlite_conn(
 
     let (server_time, fetch_time) =
         crate::drivers::common::calculate_query_timing_from_start(start_instant, server_time_ms);
+
+    // sqlx names the columns on each row, so a result without rows has none.
+    // Read them from the prepared statement instead.
+    if columns.is_empty() && !crate::drivers::common::starts_with_keyword(query, "PRAGMA") {
+        columns = column_names_without_rows(conn, &final_query).await;
+    }
 
     // Apply LIMIT +1 result: if we got page_size+1 rows, has_more=true
     if let Some(ref mut p) = pagination {

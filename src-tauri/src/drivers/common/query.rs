@@ -22,6 +22,11 @@ pub fn is_select_query_for(query: &str, hash_comments: bool) -> bool {
         .starts_with("SELECT")
 }
 
+/// Whether the first word of a statement, after its comments, is `keyword`.
+pub fn starts_with_keyword(query: &str, keyword: &str) -> bool {
+    leading_keyword(strip_leading_sql_comments_for(query, true)) == keyword
+}
+
 /// Strip leading SQL comments (`-- …` line comments and `/* … */` block
 /// comments) and whitespace so the first statement keyword is at position 0.
 ///

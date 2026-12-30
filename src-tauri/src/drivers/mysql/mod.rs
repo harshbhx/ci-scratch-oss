@@ -1812,6 +1812,25 @@ async fn acquire_mysql_conn(
     Ok(cancel::InFlight::new(conn, &pool))
 }
 
+/// The columns of a statement, without running it. Empty when it has no result
+/// set or cannot be prepared: the query itself has already succeeded.
+async fn describe_result_set(
+    conn: &mut sqlx::MySqlConnection,
+    query: &str,
+) -> multi_result::ResultSetData {
+    use sqlx::Executor;
+
+    let mut set = multi_result::ResultSetData::default();
+    if let Ok(described) = conn.describe(query).await {
+        for column in &described.columns {
+            set.columns.push(column.name().to_string());
+            set.column_sources
+                .push(column.source().map(multi_result::column_source_from_mysql));
+        }
+    }
+    set
+}
+
 /// Executes one statement on an already-acquired connection. Used by both
 /// `execute_query` (one statement, one connection) and `execute_batch`
 /// (many statements, one shared connection — required for session-local
@@ -1987,7 +2006,14 @@ async fn exec_on_mysql_conn(
 
     let mut result_sets = collector.finish();
     let primary = if result_sets.is_empty() {
-        multi_result::ResultSetData::default()
+        // sqlx names the columns on each row, so a result without rows has
+        // none. Ask the server to describe the statement instead. A `CALL`
+        // cannot be described, and a bastion rejects the prepare it takes.
+        if !text.enabled && !crate::drivers::common::starts_with_keyword(query, "CALL") {
+            describe_result_set(conn, &final_query).await
+        } else {
+            multi_result::ResultSetData::default()
+        }
     } else {
         result_sets.remove(0)
     };

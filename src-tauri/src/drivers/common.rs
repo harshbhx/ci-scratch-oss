@@ -23,9 +23,9 @@ pub use query::{
     calculate_query_timing, calculate_query_timing_from_start, check_explainable_statement,
     check_explainable_statement_for_dialect, extract_user_limit, extract_user_offset,
     has_unread_row_limit, is_explainable_query, is_explainable_query_for, is_select_query,
-    is_select_query_for, returns_result_set, returns_result_set_for, strip_leading_sql_comments,
-    strip_leading_sql_comments_for, strip_limit_offset, transaction_effect, ScanRules,
-    TransactionEffect,
+    is_select_query_for, returns_result_set, returns_result_set_for, starts_with_keyword,
+    strip_leading_sql_comments, strip_leading_sql_comments_for, strip_limit_offset,
+    transaction_effect, ScanRules, TransactionEffect,
 };
 pub use routines::{
     generic_drop_routine_sql, generic_routine_call_sql, quote_qualified, render_sql_literal,

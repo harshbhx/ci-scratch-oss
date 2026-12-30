@@ -2055,3 +2055,67 @@ mod transactional_target_table {
         .unwrap();
     }
 }
+
+/// TABULARIS_TEST_MYSQL=1 cargo test live_mysql_empty_result -- --ignored
+#[cfg(test)]
+mod live_mysql_empty_result {
+    use super::super::execute_query;
+    use crate::models::{ConnectionParams, DatabaseSelection};
+
+    fn test_params() -> Option<ConnectionParams> {
+        if std::env::var("TABULARIS_TEST_MYSQL").is_err() {
+            return None;
+        }
+        let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.to_string());
+        Some(ConnectionParams {
+            driver: "mysql".to_string(),
+            host: Some(var("TABULARIS_TEST_MYSQL_HOST", "127.0.0.1")),
+            port: var("TABULARIS_TEST_MYSQL_PORT", "3306").parse().ok(),
+            username: Some(var("TABULARIS_TEST_MYSQL_USER", "root")),
+            password: Some(var("TABULARIS_TEST_MYSQL_PASSWORD", "Tabularis_Demo_2026!")),
+            database: DatabaseSelection::Single(var("TABULARIS_TEST_MYSQL_DB", "mysql")),
+            ssl_mode: Some("disabled".to_string()),
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_mysql_empty_result_keeps_its_columns() {
+        let Some(params) = test_params() else {
+            eprintln!("skipping: set TABULARIS_TEST_MYSQL=1 to run this test");
+            return;
+        };
+        let sql =
+            "SELECT table_name AS id, engine AS total FROM information_schema.tables WHERE 1 = 0";
+        for query in [sql.to_string(), format!("({sql}) UNION ALL ({sql})")] {
+            for limit in [None, Some(100)] {
+                let result = execute_query(&params, &query, limit, 1, None)
+                    .await
+                    .unwrap_or_else(|e| panic!("{query}: {e}"));
+                assert_eq!(result.columns, ["id", "total"], "{query} {limit:?}");
+                assert!(result.rows.is_empty());
+            }
+        }
+
+        let result = execute_query(
+            &params,
+            "SELECT help_topic_id FROM help_topic WHERE 1 = 0",
+            None,
+            1,
+            None,
+        )
+        .await
+        .expect("query");
+        let sources = result.column_sources.expect("sources");
+        assert_eq!(
+            sources[0].as_ref().map(|s| s.column.as_str()),
+            Some("help_topic_id")
+        );
+
+        let result = execute_query(&params, "DO 1", None, 1, None)
+            .await
+            .expect("DO");
+        assert!(result.columns.is_empty());
+    }
+}

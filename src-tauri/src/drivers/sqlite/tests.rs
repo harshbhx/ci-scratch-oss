@@ -1911,3 +1911,72 @@ async fn json_objects_and_arrays_are_saved_as_text() {
     assert_eq!(stored, r#"[1,"two"]"#);
     pool.close().await;
 }
+
+mod empty_result_columns {
+    use super::setup_test_db;
+
+    async fn columns(
+        params: &crate::models::ConnectionParams,
+        sql: &str,
+        limit: Option<u32>,
+    ) -> Vec<String> {
+        super::super::execute_query(params, sql, limit, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+            .columns
+    }
+
+    #[tokio::test]
+    async fn a_query_without_rows_keeps_its_column_names() {
+        let (params, _file) = setup_test_db().await;
+        for sql in [
+            "SELECT id, name FROM users WHERE id = 0",
+            "-- note\nSELECT id, name FROM users WHERE id = 0",
+            "WITH u AS (SELECT * FROM users) SELECT id, name FROM u WHERE id = 0",
+        ] {
+            for limit in [None, Some(100)] {
+                assert_eq!(
+                    columns(&params, sql, limit).await,
+                    ["id", "name"],
+                    "{sql} {limit:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_past_the_end_keeps_its_column_names() {
+        let (params, _file) = setup_test_db().await;
+        let result =
+            super::super::execute_query(&params, "SELECT id, name FROM users", Some(10), 2)
+                .await
+                .expect("query");
+        assert!(result.rows.is_empty());
+        assert_eq!(result.columns, ["id", "name"]);
+    }
+
+    #[tokio::test]
+    async fn an_added_column_shows_up_in_an_empty_result() {
+        let (params, _file) = setup_test_db().await;
+        let sql = "SELECT * FROM users WHERE id = 0";
+        assert_eq!(columns(&params, sql, None).await, ["id", "name"]);
+        columns(&params, "ALTER TABLE users ADD COLUMN age INTEGER", None).await;
+        assert_eq!(columns(&params, sql, None).await, ["id", "name", "age"]);
+    }
+
+    #[tokio::test]
+    async fn a_statement_without_a_result_set_has_no_columns() {
+        let (params, _file) = setup_test_db().await;
+        for sql in [
+            "UPDATE users SET name = 'x' WHERE id = 0",
+            "WITH u AS (SELECT 0 AS id) DELETE FROM users WHERE id IN (SELECT id FROM u)",
+            "PRAGMA user_version = 3",
+        ] {
+            assert_eq!(
+                columns(&params, sql, None).await,
+                Vec::<String>::new(),
+                "{sql}"
+            );
+        }
+    }
+}
