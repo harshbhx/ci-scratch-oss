@@ -33,7 +33,7 @@ jobs:
         run: pytest -q
       - name: Lint, format, types
         run: |
-          files=$(git diff --name-only HEAD~1)
+          files=$(git diff --name-only HEAD~1 HEAD)
           SKIP=mypy-backend,mypy-sync-microservice pre-commit run --config .pre-commit-config.yaml --files $files
           mypy --config-file backend/pyproject.toml $files
   nest:
@@ -75,5 +75,5 @@ jobs:
       - name: Lint and format
         run: |
           pip install ruff==0.17.6
-          ruff check --config ruff.toml $(git diff --name-only HEAD~1)
-          ruff format --check --config ruff.toml $(git diff --name-only HEAD~1)
+          ruff check --config ruff.toml $(git diff --name-only HEAD~1 HEAD)
+          ruff format --check --config ruff.toml $(git diff --name-only HEAD~1 HEAD)
