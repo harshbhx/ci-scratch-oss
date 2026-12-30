@@ -1941,3 +1941,40 @@ async fn a_paged_json_string_is_not_the_document_in_it() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "probe"]
+async fn probe_mysql_self_reference() {
+    with_server(|server| async move {
+        let cases = [
+            ("remove-subtree", "(1,NULL,'root')", "(1,NULL,'root'),(2,1,'a'),(3,2,'b')"),
+            ("move-under-new", "(1,NULL,'root'),(2,3,'a'),(3,1,'new')", "(1,NULL,'root'),(2,1,'a')"),
+            ("move-away-then-delete", "(1,NULL,'root'),(3,1,'a')", "(1,NULL,'root'),(2,1,'old'),(3,2,'a')"),
+            ("new-child-has-lower-id", "(1,2,'child'),(2,NULL,'parent')", "(9,NULL,'x')"),
+        ];
+        for (number, (name, source, target)) in cases.into_iter().enumerate() {
+            let table = format!("node{number}");
+            server
+                .setup(&format!(
+                    "SET foreign_key_checks = 0; \
+                     CREATE TABLE {{a}}.{table} (id INT PRIMARY KEY, parent_id INT, name TEXT, FOREIGN KEY (parent_id) REFERENCES {{a}}.{table}(id)); \
+                     CREATE TABLE {{b}}.{table} (id INT PRIMARY KEY, parent_id INT, name TEXT, FOREIGN KEY (parent_id) REFERENCES {{b}}.{table}(id)); \
+                     INSERT INTO {{a}}.{table} VALUES {source}; INSERT INTO {{b}}.{table} VALUES {target}; \
+                     SET foreign_key_checks = 1"
+                ))
+                .await;
+            let (result, reference) = server
+                .harness
+                .compare(&server.source(&table), &server.target(&table), &json!({}))
+                .await;
+            let script = server.harness.script(&reference).await;
+            println!("PROBE mysql {name}: {:?}", result.counts);
+            println!("PROBE mysql {name}: warnings {:?} left_out {}", result.warnings, script.left_out);
+            println!("PROBE mysql {name}: script\n{}", script.sql);
+            let mut connection = connect(&server.params, Some(&server.b)).await;
+            let outcome = connection.execute(sqlx::raw_sql(&script.sql)).await;
+            println!("PROBE mysql {name}: run -> {:?}", outcome.map(|_| "ok"));
+        }
+    })
+    .await;
+}
