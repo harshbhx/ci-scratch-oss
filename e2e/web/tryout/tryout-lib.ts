@@ -156,7 +156,7 @@ export async function makeScript(ctx: Ctx, deletes = true): Promise<string | nul
 export async function apply(ctx: Ctx, waitMs = 4000) {
     const {page} = ctx;
     await page.getByRole('dialog').getByRole('button', {name: 'Open in console'}).click();
-    await expect(page.getByRole('dialog')).toHaveCount(0, {timeout: 30_000});
+    await expect(page.getByRole('heading', {name: 'Script for the target'})).toHaveCount(0, {timeout: 30_000});
     await page.waitForTimeout(2500);
     await page.locator('.monaco-editor:visible .view-lines').first().click();
     await page.keyboard.press('ControlOrMeta+Shift+Enter');

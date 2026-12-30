@@ -62,6 +62,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tryout
+          include-hidden-files: true
           path: |
             /tmp/tryout
             e2e/web/.runtime/test-results
