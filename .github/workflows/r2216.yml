@@ -1,0 +1,23 @@
+name: r2216
+on: {push: {branches: [ci/r2216]}}
+permissions: {contents: read}
+jobs:
+  claude:
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-24.04, windows-latest]}}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm i -g @anthropic-ai/claude-code
+      - run: bash probe/claude.sh
+        shell: bash
+  codex:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm i -g @openai/codex
+      - run: bash probe/codex.sh
+  follows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash probe/follows.sh
