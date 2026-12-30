@@ -1735,3 +1735,29 @@ async fn sqlite_script_that_is_not_a_dump_keeps_foreign_key_actions() {
 
     assert_eq!(sqlite_text(&params, SHOP_ROWS).await, "2:Bob 11:2");
 }
+
+#[tokio::test]
+async fn zz_probe_full_dump_with_trigger_reading_a_view() {
+    let _registry_guard = crate::drivers::registry::REGISTRY_TEST_LOCK.lock().await;
+    crate::drivers::registry::register_driver(crate::drivers::sqlite::SqliteDriver::new()).await;
+    for (label, source_of_row) in [("control: no view", "SELECT new.id"), ("trigger reads a view", "SELECT new.id FROM big_orders")] {
+        let source_dir = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let source = sqlite_params(source_dir.path());
+        let target = sqlite_params(target_dir.path());
+        let trigger = format!("CREATE TRIGGER orders_ins AFTER INSERT ON orders BEGIN INSERT INTO audit {source_of_row}; END");
+        run_sqlite(&source, &[
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)",
+            "CREATE TABLE audit (order_id INTEGER)",
+            "CREATE VIEW big_orders AS SELECT id FROM orders WHERE total > 5",
+            "INSERT INTO orders VALUES (1, 10)",
+            trigger.as_str(),
+        ]).await;
+        let imported = restore_sqlite_dump(source_dir.path(), &source, None, &target).await;
+        println!("PROBE [{label}] import: {imported:?}");
+        let pool = crate::pool_manager::get_sqlite_pool(&target).await.unwrap();
+        let inserted = sqlx::query("INSERT INTO orders VALUES (2, 20)").execute(&pool).await;
+        println!("PROBE [{label}] insert after restore: {:?}", inserted.map(|r| r.rows_affected()).map_err(|e| e.to_string()));
+        println!("PROBE [{label}] orders={} audit={}", sqlite_text(&target, "SELECT CAST(COUNT(*) AS TEXT) FROM orders").await, sqlite_text(&target, "SELECT CAST(COUNT(*) AS TEXT) FROM audit").await);
+    }
+}
