@@ -1,0 +1,67 @@
+name: tmp-tryout
+on:
+  push:
+    branches: [ci/tryout-2200]
+permissions: {contents: read}
+env: {CARGO_PROFILE_DEV_DEBUG: "0"}
+jobs:
+  tryout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: tabularis-e2e, POSTGRES_DB: tabularis_e2e}
+        ports: ['45432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tabularis_e2e" --health-interval 2s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env: {MYSQL_ROOT_PASSWORD: tabularis-e2e, MYSQL_DATABASE: tabularis_e2e}
+        ports: ['43306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -ptabularis-e2e" --health-interval 2s --health-retries 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version-file: .node-version, cache: pnpm}
+      - id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            prebuilt
+          key: tryout-e753297fb-v1
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: pnpm install --frozen-lockfile
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          pnpm --filter @tabularis/web-ui build
+          cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin tabularis
+          mkdir -p prebuilt && cp src-tauri/target/debug/tabularis prebuilt/ && cp -r packages/web-ui/dist prebuilt/dist
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            prebuilt
+          key: tryout-e753297fb-v1
+      - run: mkdir -p packages/web-ui && rm -rf packages/web-ui/dist && cp -r prebuilt/dist packages/web-ui/dist
+      - name: pg plugin
+        run: |
+          d=e2e/web/fixtures/plugins/postgresql; mkdir -p $d
+          b=https://github.com/TabularisDB/tabularis-postgresql-plugin/releases/download/v1.0.0-rc.18
+          curl -fsSL $b/default.tabularium -o $d/.tabularium
+          curl -fsSL $b/postgresql-plugin-linux-x64.zip -o /tmp/pg.zip
+          unzip -o /tmp/pg.zip -d $d && chmod +x $d/postgresql-plugin
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: |
+          mkdir -p /tmp/tryout/shots
+          cp e2e/web/tryout/*.ts e2e/web/tests/
+          TABULARIS_E2E_BINARY=$PWD/prebuilt/tabularis pnpm exec playwright test --config e2e/web/playwright.config.ts --project=chromium --retries=0 --reporter=line tryout
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tryout
+          path: |
+            /tmp/tryout
+            e2e/web/.runtime/test-results
