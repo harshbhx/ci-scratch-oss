@@ -40,11 +40,12 @@ jobs:
       - run: mkdir -p packages/web-ui/dist
       - name: Existing live MySQL tests with the fix
         working-directory: src-tauri
-        run: timeout 900 cargo test --lib live_mysql -- --ignored --test-threads=1 --skip live_mysql_explain_with_analyze 2>&1 | tee fix.log | grep -E "^test |test result|panicked|running for" || true
+        run: |
+          cargo test --lib --no-run
+          timeout 420 cargo test --lib live_mysql -- --ignored --test-threads=1 --skip live_mysql_explain_with_analyze || true
       - name: Existing live MySQL tests without the fix
         working-directory: src-tauri
         run: |
           git checkout cc8826c93f0b4ccb9351ff954fc5f46d892c75f0 -- src
-          timeout 900 cargo test --lib live_mysql -- --ignored --test-threads=1 --skip live_mysql_explain_with_analyze 2>&1 | tee base.log | grep -E "^test |test result|panicked|running for" || true
-          git checkout HEAD -- src
-          diff <(grep -E "^test .* (ok|FAILED)$" base.log | sort) <(grep -E "^test .* (ok|FAILED)$" fix.log | grep -v empty_result | sort) && echo "SAME RESULTS" || true
+          cargo test --lib --no-run
+          timeout 420 cargo test --lib live_mysql -- --ignored --test-threads=1 --skip live_mysql_explain_with_analyze || true
