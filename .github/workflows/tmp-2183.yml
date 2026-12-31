@@ -91,21 +91,32 @@ jobs:
         with: {name: guest, path: /tmp/guest.patch}
       - run: git diff --exit-code -- src-tauri/resources/guest
   other-os:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: mkdir -p packages/web-ui/dist
-        shell: bash
       - uses: swatinem/rust-cache@v2
         with: {workspaces: src-tauri, cache-on-failure: true}
       - name: skill tests
         working-directory: src-tauri
         run: cargo test --locked --lib -- agent_skill mcp::skill
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: run the installer tests in a crate without Tauri (the app's test binary does not load here)
+        shell: bash
+        run: |
+          mkdir -p /tmp/skill/src/agent_skill && cd /tmp/skill
+          cp "$GITHUB_WORKSPACE/src-tauri/src/application/agent_skill.rs" src/
+          cp "$GITHUB_WORKSPACE/src-tauri/src/application/agent_skill/tests.rs" src/agent_skill/
+          sed -i 's/use crate::application::linked_folder_git::native_git_path;/use crate::native_git_path;/' src/agent_skill.rs
+          { echo 'pub mod agent_skill;'; echo 'use std::path::{Path, PathBuf};'
+            sed -n '/^pub(crate) fn native_git_path/,/^}/p' "$GITHUB_WORKSPACE/src-tauri/src/application/linked_folder_git.rs"; } > src/lib.rs
+          printf '[package]\nname = "skill"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nserde = { version = "1", features = ["derive"] }\nserde_json = "1"\nlog = "0.4"\nsha2 = "0.10"\ntempfile = "3.24"\n[workspace]\n' > Cargo.toml
+          cargo test
   shots:
     runs-on: ubuntu-latest
     timeout-minutes: 90
