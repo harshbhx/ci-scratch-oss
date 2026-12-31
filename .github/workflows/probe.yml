@@ -1,0 +1,50 @@
+name: probe-2224
+on:
+  push:
+    branches: [ci/r2224]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config libssl-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: mkdir -p packages/web-ui/dist
+      - working-directory: src-tauri
+        run: cargo build --locked --no-default-features --bin tabularis
+      - name: probe
+        run: |
+          set +e
+          BIN=$PWD/src-tauri/target/debug/tabularis
+          export HOME=$(mktemp -d)
+          unset XDG_CONFIG_HOME XDG_DATA_HOME
+          C=$HOME/.config/tabularis; D=$HOME/.local/share/tabularis
+          mkdir -p $C
+          cat > $C/config.json <<'J'
+          {"cliAllowedConnections":["pg","plain","tunnel"]}
+          J
+          cat > $C/connections.json <<'J'
+          {"groups":[],"connections":[
+           {"id":"pg","name":"pg","params":{"driver":"postgres","host":"127.0.0.1","port":5432,"database":"d","username":"u"}},
+           {"id":"plain","name":"plain","params":{"driver":"mysql","host":"127.0.0.1","port":3306,"database":"d","username":"u"}},
+           {"id":"tunnel","name":"tunnel","params":{"driver":"mysql","host":"db.internal","port":3306,"database":"d","username":"u","ssh_enabled":true,"ssh_host":"127.0.0.1","ssh_port":1,"ssh_user":"u"}}
+          ]}
+          J
+          echo "=== capabilities without and with an unreachable SSH bastion"
+          for c in plain tunnel; do $BIN capabilities $c 2>err.log; echo "exit=$?"; grep -v '^\[' err.log | tail -5; done
+          echo "=== 3 x connections with a postgres connection and no plugin"
+          for i in 1 2 3; do
+            $BIN connections 2>err.log; echo "exit=$?"
+            grep -i -E 'force|plugin|migrat|download|install' err.log
+            echo "--- installed:"; find $D/plugins -maxdepth 4 2>/dev/null
+          done
+          echo "=== control: same profile, long-lived --mcp process"
+          (sleep 90) | $BIN --mcp >/dev/null 2>mcp.log
+          grep -i -E 'force|plugin|migrat|download|install' mcp.log
+          find $D/plugins -maxdepth 4 2>/dev/null
+          true
