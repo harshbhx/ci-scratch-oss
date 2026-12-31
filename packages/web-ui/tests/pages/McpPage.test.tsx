@@ -422,12 +422,18 @@ describe('McpPage database skill', () => {
     it.each(['unknown', 'newer'] as const)(
         'asks before replacing a file in the %s state',
         async (state) => {
-            mockHost({state});
+            const revision = state === 'newer' ? 3 : null;
+            mockHost({
+                inspect: () =>
+                    Promise.resolve(skillTarget(state, {installed_revision: revision})),
+            });
             render(<McpPage />);
 
             const dialog = await openSkillDialog(en.mcp.skill.review);
             await within(dialog).findByText(en.mcp.skill.notice[state]);
-            expect(within(dialog).getByText(en.mcp.skill.noRevision)).toBeInTheDocument();
+            expect(
+                within(dialog).getByText(String(revision ?? en.mcp.skill.noRevision)),
+            ).toBeInTheDocument();
             expect(confirmButton(dialog, en.mcp.skill.replace)).toBeDisabled();
         },
     );

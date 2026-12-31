@@ -439,8 +439,8 @@ pub fn install(
         revision: bundled.revision,
         digest: content_digest(&written),
     };
-    // The skill is in place either way; without a record a later revision
-    // only reports it as unknown.
+    // The skill is in place either way. With no new record, a later revision
+    // asks before replacing it (as unknown, or as modified after an update).
     if let Err(error) = save_record(&home.records, &path, record) {
         log::warn!("Could not note the installed agent skill: {error}");
     }
