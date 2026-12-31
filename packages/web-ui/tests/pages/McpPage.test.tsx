@@ -424,8 +424,7 @@ describe('McpPage database skill', () => {
         async (state) => {
             const revision = state === 'newer' ? 3 : null;
             mockHost({
-                inspect: () =>
-                    Promise.resolve(skillTarget(state, {installed_revision: revision})),
+                inspect: () => Promise.resolve(skillTarget(state, {installed_revision: revision})),
             });
             render(<McpPage />);
 
