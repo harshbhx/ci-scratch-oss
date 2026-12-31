@@ -652,7 +652,7 @@
       "availableRevision": "Revisão disponível",
       "noRevision": "Desconhecida",
       "sharedWith": "Compartilhada com {{clients}}",
-      "sharedNote": "{{clients}} usam o mesmo arquivo, então a mudança vale para eles também.",
+      "sharedNote": "Mesmo arquivo usado por {{clients}}: a mudança vale lá também.",
       "changes": "Mudanças do arquivo instalado para o incluído",
       "compatibility": "A revisão disponível acompanha esta versão do Tabularis. As revisões da skill são numeradas separadamente das versões do aplicativo."
     }

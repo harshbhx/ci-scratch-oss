@@ -441,7 +441,7 @@ describe('McpPage database skill', () => {
         await screen.findByText('Shared with Claude Code');
         const dialog = await openSkillDialog();
         expect(
-            await within(dialog).findByText(/^Claude Code use the same file/),
+            await within(dialog).findByText(/^Same file as Claude Code/),
         ).toBeInTheDocument();
     });
 

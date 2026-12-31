@@ -661,7 +661,7 @@
       "availableRevision": "可用的修订版",
       "noRevision": "未知",
       "sharedWith": "与 {{clients}} 共用",
-      "sharedNote": "{{clients}} 使用同一个文件，因此它们那里也会随之更改。",
+      "sharedNote": "与 {{clients}} 是同一个文件，因此那里也会随之更改。",
       "changes": "已安装文件与内置文件的差异",
       "compatibility": "可用的修订版随当前版本的 Tabularis 提供。技能修订版与应用版本分开编号。"
     }
