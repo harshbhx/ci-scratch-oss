@@ -434,8 +434,7 @@ describe('McpPage database skill', () => {
 
     it('names the other clients that use the same file', async () => {
         mockHost({
-            inspect: () =>
-                Promise.resolve(skillTarget('current', {shared_with: ['claude_code']})),
+            inspect: () => Promise.resolve(skillTarget('current', {shared_with: ['claude_code']})),
         });
         render(<McpPage />);
 
