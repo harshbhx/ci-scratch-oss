@@ -440,9 +440,7 @@ describe('McpPage database skill', () => {
 
         await screen.findByText('Shared with Claude Code');
         const dialog = await openSkillDialog();
-        expect(
-            await within(dialog).findByText(/^Same file as Claude Code/),
-        ).toBeInTheDocument();
+        expect(await within(dialog).findByText(/^Same file as Claude Code/)).toBeInTheDocument();
     });
 
     it('does not guess a status for a file it cannot read', async () => {
