@@ -672,7 +672,7 @@
       "availableRevision": "Bản sửa đổi hiện có",
       "noRevision": "Không rõ",
       "sharedWith": "Dùng chung với {{clients}}",
-      "sharedNote": "{{clients}} dùng cùng một tệp, nên thay đổi này cũng áp dụng cho họ.",
+      "sharedNote": "Cùng một tệp với {{clients}}, nên thay đổi này cũng áp dụng ở đó.",
       "changes": "Khác biệt giữa tệp đã cài và tệp đi kèm",
       "compatibility": "Bản sửa đổi hiện có đi kèm phiên bản Tabularis này. Bản sửa đổi của skill được đánh số riêng với phiên bản ứng dụng."
     }

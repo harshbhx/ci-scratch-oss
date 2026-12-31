@@ -674,7 +674,7 @@
       "availableRevision": "利用可能なリビジョン",
       "noRevision": "不明",
       "sharedWith": "{{clients}} と共有",
-      "sharedNote": "{{clients}} も同じファイルを使うため、そちらも変更されます。",
+      "sharedNote": "{{clients}} と同じファイルのため、そちらも変更されます。",
       "changes": "インストール済みファイルと同梱ファイルの差分",
       "compatibility": "利用可能なリビジョンは、このバージョンの Tabularis に同梱されています。スキルのリビジョンはアプリのバージョンとは別に採番されます。"
     }

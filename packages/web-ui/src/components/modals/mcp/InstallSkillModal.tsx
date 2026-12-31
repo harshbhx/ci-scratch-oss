@@ -208,9 +208,7 @@ export function InstallSkillModal({client: skillClient, onClose}: InstallSkillMo
                             </>
                         )}
                     </dl>
-                    {target && (
-                        <p className="text-xs text-muted">{t('mcp.skill.compatibility')}</p>
-                    )}
+                    {target && <p className="text-xs text-muted">{t('mcp.skill.compatibility')}</p>}
 
                     <fieldset className="space-y-1">
                         <legend className="mb-1 text-xs font-bold uppercase text-muted">

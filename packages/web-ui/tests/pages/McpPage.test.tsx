@@ -434,15 +434,14 @@ describe('McpPage database skill', () => {
 
     it('names the other clients that use the same file', async () => {
         mockHost({
-            inspect: () =>
-                Promise.resolve(skillTarget('current', {shared_with: ['claude_code']})),
+            inspect: () => Promise.resolve(skillTarget('current', {shared_with: ['claude_code']})),
         });
         render(<McpPage />);
 
         await screen.findByText('Shared with Claude Code');
         const dialog = await openSkillDialog();
         expect(
-            await within(dialog).findByText(/^Claude Code use the same file/),
+            await within(dialog).findByText(/^Same file as Claude Code/),
         ).toBeInTheDocument();
     });
 

@@ -674,7 +674,7 @@
       "availableRevision": "Available na rebisyon",
       "noRevision": "Hindi alam",
       "sharedWith": "Kasalo ng {{clients}}",
-      "sharedNote": "Iisang file ang ginagamit ng {{clients}}, kaya magbabago rin ito roon.",
+      "sharedNote": "Kaparehong file ng {{clients}}, kaya magbabago rin ito roon.",
       "changes": "Mga pagbabago mula sa naka-install na file patungo sa kasama ng app",
       "compatibility": "Kasama sa bersyong ito ng Tabularis ang available na rebisyon. Hiwalay ang bilang ng mga rebisyon ng skill sa mga bersyon ng app."
     }

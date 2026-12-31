@@ -1,12 +1,7 @@
 export type SkillScope = 'user' | 'project';
 
 export type SkillState =
-    | 'missing'
-    | 'current'
-    | 'update_available'
-    | 'newer'
-    | 'modified'
-    | 'unknown';
+    'missing' | 'current' | 'update_available' | 'newer' | 'modified' | 'unknown';
 
 export interface SkillTarget {
     destination: string;

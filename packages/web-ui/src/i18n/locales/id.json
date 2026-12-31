@@ -673,7 +673,7 @@
       "availableRevision": "Revisi tersedia",
       "noRevision": "Tidak diketahui",
       "sharedWith": "Dipakai bersama {{clients}}",
-      "sharedNote": "{{clients}} memakai berkas yang sama, jadi perubahan ini juga berlaku di sana.",
+      "sharedNote": "Berkas yang sama dengan {{clients}}, jadi perubahan ini juga berlaku di sana.",
       "changes": "Perubahan dari berkas terpasang ke berkas bawaan",
       "compatibility": "Revisi yang tersedia disertakan dalam versi Tabularis ini. Revisi skill dihitung terpisah dari versi aplikasi."
     }
