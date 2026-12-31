@@ -1,0 +1,131 @@
+name: tmp-2183
+on:
+  push:
+    branches: [ci/2183]
+concurrency: {group: tmp-2183, cancel-in-progress: true}
+env:
+  SYS_DEPS: libwebkit2gtk-4.1-dev libsoup-3.0-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version-file: .node-version, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - name: show what the formatters would change
+        run: |
+          F=$(git diff --name-only dc240778c535320080d46c113ad7acfed64f30b9 HEAD -- packages src-tauri)
+          rustfmt --edition 2021 $(echo "$F" | grep '\.rs$')
+          pnpm exec prettier --write $(echo "$F" | grep -v '\.rs$') || true
+          git diff --binary -- packages src-tauri > /tmp/format.patch
+          git diff --stat -- packages src-tauri
+          git diff --exit-code -- packages src-tauri
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: format, path: /tmp/format.patch}
+      - {run: pnpm run format:check, if: success() || failure()}
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version-file: .node-version, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - {run: pnpm run lint, if: success() || failure()}
+      - {run: pnpm run web:boundaries, if: success() || failure()}
+      - {run: pnpm run web:packaging, if: success() || failure()}
+      - {run: pnpm run web:docs, if: success() || failure()}
+      - {run: pnpm run web:manual-parity, if: success() || failure()}
+      - {run: pnpm run test:agent-plugins, if: success() || failure()}
+      - {run: pnpm run build, if: success() || failure()}
+      - {run: pnpm --filter @tabularis/web-ui test:contract, if: success() || failure()}
+      - {run: pnpm run test:contrast, if: success() || failure()}
+      - {run: pnpm --filter @tabularis/web-ui exec vitest run tests/pages/McpPage.test.tsx tests/utils/agentSkill.test.ts, if: success() || failure()}
+      - {run: pnpm run test:coverage, if: success() || failure()}
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS && mkdir -p packages/web-ui/dist
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true}
+      - name: skill tests
+        working-directory: src-tauri
+        run: cargo test --locked --lib -- agent_skill mcp::skill transport::web::rpc
+      - name: every library test
+        if: success() || failure()
+        working-directory: src-tauri
+        run: cargo test --locked --lib
+      - name: server-only build, without skills/ like the Docker context
+        if: success() || failure()
+        run: |
+          mv skills /tmp/skills
+          (cd src-tauri && cargo check --locked --no-default-features) 2>&1 | tee /tmp/nodefault.txt; R=${PIPESTATUS[0]}
+          mv /tmp/skills skills
+          if grep -n 'agent_skill' /tmp/nodefault.txt; then exit 1; fi
+          exit $R
+      - name: clippy on touched files
+        if: success() || failure()
+        working-directory: src-tauri
+        run: |
+          cargo clippy --locked --lib --tests --message-format=short > /tmp/clippy.txt 2>&1 || { tail -40 /tmp/clippy.txt; exit 1; }
+          tail -3 /tmp/clippy.txt
+          if grep -E 'agent_skill|desktop/mcp/skill' /tmp/clippy.txt; then exit 1; fi
+  guest-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version-file: .node-version, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:plugin-guest && git diff --binary -- src-tauri/resources/guest > /tmp/guest.patch
+      - uses: actions/upload-artifact@v4
+        with: {name: guest, path: /tmp/guest.patch}
+      - run: git diff --exit-code -- src-tauri/resources/guest
+  other-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p packages/web-ui/dist
+        shell: bash
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true}
+      - name: skill tests
+        working-directory: src-tauri
+        run: cargo test --locked --lib -- agent_skill mcp::skill
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version-file: .node-version, cache: pnpm}
+      - run: sudo apt-get update && sudo apt-get install -y $SYS_DEPS
+      - uses: swatinem/rust-cache@v2
+        with: {workspaces: src-tauri, cache-on-failure: true}
+      - run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium
+      - name: screenshots
+        env: {TABULARIS_E2E_MANAGED_DATABASES: '1', CARGO_TARGET_DIR: ''}
+        run: bash e2e/web/run.sh --project=chromium shots2183
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: |
+            e2e/web/.shots
+            e2e/web/.runtime/test-results
+          include-hidden-files: true
