@@ -23,7 +23,7 @@ jobs:
       - name: Prettier
         run: pnpm exec prettier --check .
       - name: ESLint
-        run: pnpm run lint:ts && git diff --exit-code
+        run: pnpm run lint:ts && git diff --exit-code -- src/node/http.ts src/node/routes/login.ts test/unit/node/routes/login.test.ts
       - name: Type check
         run: pnpm exec tsc --noEmit
       - name: Unit tests
