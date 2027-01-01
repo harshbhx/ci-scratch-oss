@@ -1,0 +1,53 @@
+name: code-server 7396
+
+on:
+  push:
+    branches: [ci/code-server-7396]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: harshbhx/code-server
+          ref: b0cc9aab37f533342aaaac260e801b7ed92df07b
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - run: SKIP_SUBMODULE_DEPS=1 pnpm install --frozen-lockfile
+      - name: Prettier
+        run: pnpm exec prettier --check .
+      - name: ESLint
+        run: pnpm run lint:ts && git diff --exit-code
+      - name: Type check
+        run: pnpm exec tsc --noEmit
+      - name: Unit tests
+        run: pnpm run test:unit
+
+  new-tests-fail-without-fix:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: harshbhx/code-server
+          ref: b0cc9aab37f533342aaaac260e801b7ed92df07b
+          fetch-depth: 2
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - run: SKIP_SUBMODULE_DEPS=1 pnpm install --frozen-lockfile
+      - name: Revert the source change only
+        run: git checkout HEAD~1 -- src
+      - name: Login tests must fail
+        run: |
+          set -o pipefail
+          if ./test/node_modules/.bin/jest --testRegex "./test/unit/node/routes/login.test.ts" --coverage=false --forceExit 2>&1 | tee out.txt; then
+            echo "tests passed without the fix"; exit 1
+          fi
+          grep -E "Tests: +4 failed" out.txt
