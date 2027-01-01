@@ -1,0 +1,18 @@
+name: tidb-75872-bazel
+on:
+  push:
+    branches: [ci/tidb-75872-bazel]
+jobs:
+  bazel-prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with: {repository: harshbhx/tidb, ref: 336481507f268343c17b7608812120fa7393129a, fetch-depth: 0}
+      - uses: actions/setup-go@v6
+        with: {go-version: 1.27.3, cache: false}
+      - uses: bazel-contrib/setup-bazel@8310a45e30297e76bc8fbae427fb6068efa01eb8
+      - name: check-bazel-prepare
+        run: |
+          unset CI
+          make check-bazel-prepare
