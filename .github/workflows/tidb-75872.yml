@@ -1,0 +1,90 @@
+name: tidb-75872
+on:
+  push:
+    branches: [ci/tidb-75872]
+env:
+  BASE: fca17545e43ef0cd235b4f3f96e429bc5be2f743
+  FIX: 641806a4e4b76fdd2809e2724a59465668c05fcd
+jobs:
+  mysql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.0.44
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h127.0.0.1" --health-interval=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v6
+      - run: mysql -h127.0.0.1 -P3306 -uroot --force -t --comments < tidb/compare.sql 2>&1 | tee mysql.txt
+  sql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [BASE, FIX]
+    steps:
+      - uses: actions/checkout@v6
+        with: {path: ci}
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ matrix.side == 'FIX' && 'harshbhx/tidb' || 'pingcap/tidb' }}
+          ref: ${{ matrix.side == 'FIX' && env.FIX || env.BASE }}
+          path: tidb
+      - uses: actions/setup-go@v6
+        with: {go-version: 1.27.3, cache-dependency-path: tidb/go.sum}
+      - working-directory: tidb
+        run: make server
+      - run: |
+          tidb/bin/tidb-server --store=unistore --path="$RUNNER_TEMP/store" -P 4000 --log-file="$RUNNER_TEMP/tidb.log" &
+          for i in $(seq 60); do mysql -h127.0.0.1 -P4000 -uroot -e 'select 1' >/dev/null 2>&1 && break; sleep 2; done
+          mysql -h127.0.0.1 -P4000 -uroot --force -t --comments < ci/tidb/compare.sql 2>&1 | tee sql.txt
+          kill %1
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [fix, without-fix]
+    steps:
+      - uses: actions/checkout@v6
+        with: {repository: harshbhx/tidb, ref: "${{ env.FIX }}", fetch-depth: 2}
+      - if: matrix.side == 'without-fix'
+        run: git checkout HEAD~1 -- pkg/expression/builtin_cast.go pkg/expression/builtin_cast_vec.go pkg/types/convert.go pkg/types/datum.go pkg/types/mydecimal.go
+      - uses: actions/setup-go@v6
+        with: {go-version: 1.27.3}
+      - name: pkg/types
+        if: always()
+        run: go test -tags=intest,deadlock -count=1 ./pkg/types/...
+      - name: pkg/expression casts
+        if: always()
+        run: ./tools/check/failpoint-go-test.sh pkg/expression -run 'Cast' -count=1
+      - name: pkg/expression all
+        if: matrix.side == 'fix'
+        run: ./tools/check/failpoint-go-test.sh pkg/expression -count=1
+      - name: pkg/util/ranger
+        if: matrix.side == 'fix'
+        run: ./tools/check/failpoint-go-test.sh pkg/util/ranger -count=1
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with: {repository: harshbhx/tidb, ref: "${{ env.FIX }}", fetch-depth: 0}
+      - uses: actions/setup-go@v6
+        with: {go-version: 1.27.3}
+      - name: gofmt
+        run: test -z "$(gofmt -l pkg/types pkg/expression | tee /dev/stderr)"
+      - name: make lint
+        run: make lint
+      - uses: bazel-contrib/setup-bazel@8310a45e30297e76bc8fbae427fb6068efa01eb8
+      - name: check-bazel-prepare
+        if: always()
+        run: |
+          unset CI
+          make check-bazel-prepare
