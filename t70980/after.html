@@ -1382,6 +1382,9 @@ function legendAsTooltipPlugin({ className, style = { background: "var(--legend-
             return;
         }
         legendEl.style.display = null;
+        /// The other charts get the cursor position by value, which can be outside of their range of values.
+        /// Keep the balloon inside the chart.
+        top = Math.min(Math.max(top, 0), u.over.clientHeight);
         /// This will make the balloon to the right of the cursor when the cursor is on the left side, and vise-versa,
         /// avoiding the borders of the chart.
         left -= legendEl.clientWidth * (left / u.width);
