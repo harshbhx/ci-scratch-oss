@@ -4,7 +4,7 @@ on:
     branches: [ci/tidb-75872]
 env:
   BASE: fca17545e43ef0cd235b4f3f96e429bc5be2f743
-  FIX: 3818cec2db94ba1ca777bbe3a80679d89f87f43f
+  FIX: 336481507f268343c17b7608812120fa7393129a
 jobs:
   mysql:
     runs-on: ubuntu-24.04
