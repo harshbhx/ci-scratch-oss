@@ -4,7 +4,7 @@ on:
     branches: [ci/tidb-75872]
 env:
   BASE: fca17545e43ef0cd235b4f3f96e429bc5be2f743
-  FIX: 641806a4e4b76fdd2809e2724a59465668c05fcd
+  FIX: 3818cec2db94ba1ca777bbe3a80679d89f87f43f
 jobs:
   mysql:
     runs-on: ubuntu-24.04
@@ -88,3 +88,21 @@ jobs:
         run: |
           unset CI
           make check-bazel-prepare
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with: {repository: harshbhx/tidb, ref: "${{ env.FIX }}"}
+      - uses: actions/setup-go@v6
+        with: {go-version: 1.27.3}
+      - name: record expression/cast
+        working-directory: tests/integrationtest
+        run: ./run-tests.sh -r expression/cast
+      - run: git diff --stat; git diff tests/integrationtest/r
+      - name: verify all expression suites
+        working-directory: tests/integrationtest
+        run: ./run-tests.sh -t expression/cast && ./run-tests.sh -t expression/issues && ./run-tests.sh -t expression/builtin && ./run-tests.sh -t expression/misc
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: cast-result, path: tests/integrationtest/r/expression/cast.result}
