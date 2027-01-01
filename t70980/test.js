@@ -5,12 +5,14 @@ const fs = require('fs');
 
 const BASE = 'http://127.0.0.1:8123';
 const series = (expr) => `SELECT toUInt32(1798761600 + number * 60) AS t, ${expr} AS v FROM numbers(30) ORDER BY t`;
+const range = (from, count) => `SELECT toUInt32(1798761600 + (number + ${from}) * 60) AS t, number AS v FROM numbers(${count}) ORDER BY t`;
 const queries = [
-    { title: 'One', query: series('number') },
-    { title: 'Two', query: series('30 - number') },
-    { title: 'Large values', query: series('number * 1000000') },
-    { title: 'Three (several series)', query: 'SELECT toUInt32(1798761600 + number * 60) AS t, number % 7 AS a, number % 11 AS b FROM numbers(30) ORDER BY t' },
+    { title: '00:00 - 00:29', query: series('number') },
+    { title: '00:00 - 00:14, ends early', query: range(0, 15) },
+    { title: '00:15 - 00:29, starts late', query: range(15, 15) },
 ];
+// For each hovered position, which charts have data at that time.
+const expected = { 0.3: ['shown', 'shown', '-'], 0.9: ['shown', '-', 'shown'] };
 const state = { host: BASE, user: 'default', queries, params: { rounding: '60', seconds: '86400' }, search_query: '', customized: true };
 const hash = Buffer.from(JSON.stringify(state)).toString('base64');
 
@@ -24,9 +26,9 @@ const hash = Buffer.from(JSON.stringify(state)).toString('base64');
         await page.route((url) => url.pathname === '/dashboard', (route) => route.fulfill({
             contentType: 'text/html; charset=UTF-8', body: fs.readFileSync(`${__dirname}/${variant}.html`, 'utf8') }));
         await page.goto(`${BASE}/dashboard#${hash}`);
-        await page.waitForFunction(() => document.querySelectorAll('.u-over').length === 4, null, { timeout: 30000 });
+        await page.waitForFunction(() => document.querySelectorAll('.u-over').length === 3, null, { timeout: 30000 });
         await page.waitForTimeout(1000);
-        const visible = () => page.evaluate(() => [...document.querySelectorAll('.chart')].slice(0, 4).map((c) => {
+        const visible = () => page.evaluate(() => [...document.querySelectorAll('.chart')].slice(0, 3).map((c) => {
             const l = c.querySelector('.u-legend');
             if (l.style.display === 'none') return '-';
             // The balloon has to start inside the plot area of its own chart, otherwise nobody sees it.
@@ -36,13 +38,12 @@ const hash = Buffer.from(JSON.stringify(state)).toString('base64');
             return (inside ? '' : 'OUTSIDE ') + l.innerText.replace(/\s+/g, ' ').trim();
         }));
         const steps = {};
-        const overs = await page.$$('.u-over');
-        for (let i = 0; i < 4; ++i) {
-            const b = await overs[i].boundingBox();
-            await page.mouse.move(b.x + b.width * 0.3, b.y + b.height * 0.5, { steps: 5 });
+        const b = await (await page.$('.u-over')).boundingBox();
+        for (const at of Object.keys(expected)) {
+            await page.mouse.move(b.x + b.width * at, b.y + b.height * 0.5, { steps: 5 });
             await page.waitForTimeout(300);
-            steps[`hover chart ${i + 1}`] = await visible();
-            await page.screenshot({ path: `${__dirname}/${variant}-hover-${i + 1}.png` });
+            steps[at] = await visible();
+            await page.screenshot({ path: `${__dirname}/${variant}-range-${at}.png` });
         }
         await page.mouse.move(2, 2, { steps: 5 });
         await page.waitForTimeout(300);
@@ -54,12 +55,11 @@ const hash = Buffer.from(JSON.stringify(state)).toString('base64');
     await browser.close();
     console.log(JSON.stringify(results, null, 2));
 
-    const count = (v) => v.filter((x) => x !== '-' && !x.startsWith('OUTSIDE')).length;
     let failed = false;
-    for (let i = 1; i <= 4; ++i) {
-        if (count(results.before[`hover chart ${i}`]) !== 1) { console.log(`unexpected: before, chart ${i}`); failed = true; }
-        if (count(results.after[`hover chart ${i}`]) !== 4) { console.log(`FAIL: after, chart ${i}`); failed = true; }
+    for (const [at, want] of Object.entries(expected)) {
+        const got = results.after[at].map((x) => x === '-' ? '-' : x.startsWith('OUTSIDE') ? 'OUTSIDE' : 'shown');
+        if (got.join() !== want.join()) { console.log(`FAIL at ${at}: got ${got}, want ${want}`); failed = true; }
     }
-    if (count(results.after['mouse away']) !== 0 || results.after['page errors'].length) { console.log('FAIL: after, mouse away or errors'); failed = true; }
+    if (results.after['mouse away'].some((x) => x !== '-') || results.after['page errors'].length) { console.log('FAIL: after, mouse away or errors'); failed = true; }
     process.exit(failed ? 1 : 0);
 })();
